@@ -1,0 +1,139 @@
+import { expect, test, type Page, type Download } from '@playwright/test';
+import { freshPreset } from '../../src/lib/presets';
+import { createSource, createTransform } from '../../src/lib/model';
+import { readFileSync } from 'node:fs';
+const legacy = JSON.parse(readFileSync(new URL('../fixtures/legacy-project.json', import.meta.url), 'utf8'));
+
+async function start(page: Page) { await page.goto('/'); await expect(page.locator('.artwork path').first()).toBeAttached(); }
+async function controls(page: Page, open = true) {
+  const button = open ? page.getByRole('button', { name: 'Open controls', exact: true }) : page.locator('.close-controls');
+  if (await button.isVisible()) await button.click();
+}
+async function bytes(download: Download) { const stream = await download.createReadStream(), chunks: Buffer[] = []; for await (const c of stream!) chunks.push(Buffer.from(c)); return Buffer.concat(chunks); }
+
+test('builds a source/transform chain with per-rule animation and large exact primes', async ({ page }) => {
+  await start(page); await controls(page);
+  const prime = page.getByLabel('Prime value', { exact: true });
+  await prime.fill('9'); await prime.press('Enter'); await expect(page.getByRole('alert')).toContainText('not prime');
+  await prime.fill('18446744073709551557'); await prime.press('Enter');
+  await expect(prime).toHaveValue('18446744073709551557');
+  await expect(page.getByText('Constant in this domain.', { exact: false })).toBeVisible();
+  await page.getByRole('button', { name: 'Use prime-sized domain', exact: true }).click();
+  await expect(page.getByLabel('Offset', { exact: true })).toHaveValue((18446744073709551557n - BigInt(freshPreset().layers[0].detail)).toString());
+  await page.getByRole('button', { name: 'Add relation', exact: true }).click();
+  await page.getByRole('dialog').getByRole('button', { name: /^Wave / }).click();
+  await page.getByLabel('Combine with previous').selectOption('multiply');
+  await page.getByRole('button', { name: 'Animate Phase', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Animate Phase', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('button', { name: 'Add relation', exact: true }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Twist', exact: true }).click();
+  await expect(page.locator('.relation-card')).toHaveCount(3);
+  await page.getByRole('button', { name: 'Move relation 3 up', exact: true }).click();
+  await expect(page.locator('.relation-card').nth(1).locator('strong')).toHaveText('Twist');
+  await controls(page, false);
+  await page.getByRole('button', { name: 'Undo', exact: true }).click();
+  await controls(page);
+  await expect(page.locator('.relation-card').nth(2).locator('strong')).toHaveText('Twist');
+});
+
+test('round-trips an actual vector SVG and renders it consistently with PNG', async ({ page }) => {
+  await start(page);
+  await page.getByRole('button', { name: /Export/ }).click();
+  await page.getByLabel('Resolution · longest side').selectOption('1024');
+  await page.getByLabel('Transparent background').check();
+  const svgEvent = page.waitForEvent('download'); await page.getByRole('button', { name: 'Download SVG', exact: true }).click();
+  const svgBytes = await bytes(await svgEvent), text = svgBytes.toString();
+  expect(text).toContain('<path d="M'); expect(text).not.toMatch(/<image|data:image|foreignObject|<canvas/);
+  await page.getByLabel('Open project file').setInputFiles({ name: 'recipe.svg', mimeType: 'image/svg+xml', buffer: svgBytes });
+  await expect(page.getByLabel('Project name')).toHaveValue('Verdant resonance');
+  await expect(page.locator('.toast')).toContainText('Opened');
+  await page.getByRole('button', { name: /Export/ }).click(); await page.getByLabel('Export format').selectOption('export');
+  const pngEvent = page.waitForEvent('download'); await page.getByRole('button', { name: 'Download PNG', exact: true }).click();
+  const pngBytes = await bytes(await pngEvent);
+  const difference = await page.evaluate(async ({ svg, png }) => {
+    const decode = async (data: string, type: string) => { const image = new Image(), url = URL.createObjectURL(new Blob([Uint8Array.from(atob(data), c => c.charCodeAt(0))], { type })); image.src = url; await image.decode(); const canvas = document.createElement('canvas'); canvas.width = canvas.height = 1024; const ctx = canvas.getContext('2d')!; ctx.drawImage(image, 0, 0); URL.revokeObjectURL(url); return ctx.getImageData(0, 0, 1024, 1024).data; };
+    const a = await decode(svg, 'image/svg+xml'), b = await decode(png, 'image/png'); let delta = 0;
+    for (let i = 0; i < a.length; i++) delta += Math.abs(a[i] - b[i]);
+    return delta / a.length;
+  }, { svg: svgBytes.toString('base64'), png: pngBytes.toString('base64') });
+  expect(difference).toBeLessThan(3);
+});
+
+test('imports, edits and saves a chain of more than 100 relations without a count cap', async ({ page }) => {
+  const p = freshPreset(); p.layers = p.layers.slice(0, 1); p.layers[0].detail = 32;
+  p.layers[0].relations = [createSource('wave', 'base'), ...Array.from({ length: 100 }, (_, i) => createTransform('invert', `r-${i}`))];
+  await start(page);
+  await page.getByLabel('Open project file').setInputFiles({ name: 'large.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(p)) });
+  await controls(page);
+  await expect(page.getByText('1–12 of 101')).toBeVisible();
+  await page.getByRole('button', { name: 'Add relation', exact: true }).click(); await page.getByRole('dialog').getByRole('button', { name: 'Contrast', exact: true }).click();
+  await expect(page.getByText('97–102 of 102')).toBeVisible();
+  await controls(page, false);
+  const downloaded = page.waitForEvent('download'); await page.getByRole('button', { name: 'Save project', exact: true }).click();
+  const saved = JSON.parse((await bytes(await downloaded)).toString()); expect(saved.layers[0].relations).toHaveLength(102); expect(saved.version).toBe(2);
+});
+
+test('migrates legacy saves and manages more than 24 personal presets', async ({ page }) => {
+  await page.addInitScript(project => {
+    if (!localStorage.getItem('test-seeded')) { localStorage.setItem('arithmetic-weave.project.v1', JSON.stringify(project)); localStorage.setItem('arithmetic-weave.presets.v1', JSON.stringify([project])); localStorage.setItem('test-seeded', '1'); }
+  }, legacy);
+  await start(page);
+  await page.getByRole('button', { name: 'Save preset', exact: true }).click();
+  await page.getByLabel('Preset name', { exact: true }).fill('My living recipe');
+  await page.getByRole('button', { name: 'Save as new preset', exact: true }).click();
+  await expect(page.locator('.toast')).toContainText('saved');
+  await page.evaluate(async () => {
+    // Seed enough real IndexedDB records to exercise the library's second page.
+    const storagePath = '/src/lib/storage.ts', presetPath = '/src/lib/presets.ts';
+    const { savePresetRecord } = await import(storagePath);
+    const { freshPreset } = await import(presetPath);
+    for (let i = 0; i < 26; i++) await savePresetRecord({ ...freshPreset(), name: `Library study ${i}` });
+  });
+  await page.getByRole('button', { name: /Explore presets/ }).click();
+  await expect(page.getByRole('dialog').getByText('28', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Load more saved presets', exact: true }).click();
+  const recipe = page.getByRole('dialog').getByRole('button', { name: /My living recipe 1 relations|My living recipe 2 relations/ });
+  await expect(recipe).toBeVisible();
+  await page.getByRole('button', { name: 'Rename My living recipe', exact: true }).click();
+  await page.getByLabel('Preset name', { exact: true }).fill('Renamed recipe');
+  await page.getByRole('button', { name: 'Save name', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Rename Renamed recipe', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Duplicate preset Renamed recipe', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Rename Renamed recipe copy', exact: true })).toBeVisible();
+  await page.reload(); await page.getByRole('button', { name: /Explore presets/ }).click();
+  await expect(page.getByRole('button', { name: 'Rename Renamed recipe copy', exact: true })).toBeVisible();
+});
+
+test('a rule changes the pattern over time even when global motion is disabled', async ({ page }) => {
+  const p = freshPreset(6); p.motion.rotate = false; p.motion.twist = false;
+  await start(page); await page.getByLabel('Open project file').setInputFiles({ name: 'animated.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(p)) });
+  await expect(page.getByLabel('Project name')).toHaveValue('Living interference');
+  const path = page.locator('.artwork path').first();
+  await expect(path).toBeAttached(); const before = await path.getAttribute('d');
+  await page.getByRole('button', { name: 'Play animation', exact: true }).click();
+  await expect.poll(() => path.getAttribute('d')).not.toBe(before);
+  await page.getByRole('button', { name: 'Pause animation', exact: true }).click();
+});
+
+test('can cancel an expensive render while keeping the last completed SVG', async ({ page }) => {
+  await start(page);
+  const p = freshPreset(); p.name = 'Heavy recipe'; p.layers = p.layers.slice(0, 1); p.layers[0].detail = 256;
+  p.layers[0].relations = Array.from({ length: 100 }, (_, i) => ({ ...createSource('noise', `noise-${i}`), frequency: 0.1 + i * 0.2, phase: i * 0.01 }));
+  await page.getByLabel('Open project file').setInputFiles({ name: 'heavy.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(p)) });
+  await page.getByRole('button', { name: 'Cancel render', exact: true }).click();
+  await expect(page.locator('.render-status')).toBeHidden();
+  await expect(page.locator('.artwork path').first()).toBeAttached();
+  await expect(page.getByLabel('Project name')).toHaveValue('Heavy recipe');
+});
+
+test('keeps downloads usable when IndexedDB is unavailable', async ({ page }) => {
+  await page.addInitScript(() => Object.defineProperty(window, 'indexedDB', { get() { throw new Error('Storage disabled'); } }));
+  await start(page);
+  await expect(page.getByText('Local storage unavailable · download to save')).toBeVisible();
+  await page.getByRole('button', { name: 'Save preset', exact: true }).click();
+  await page.getByRole('button', { name: 'Save as new preset', exact: true }).click();
+  await expect(page.getByRole('dialog').getByRole('alert')).toContainText('Download a project file');
+  await page.getByRole('button', { name: 'Close dialog', exact: true }).click();
+  const event = page.waitForEvent('download'); await page.getByRole('button', { name: 'Save project', exact: true }).click();
+  expect((await event).suggestedFilename()).toContain('.weave.json');
+});

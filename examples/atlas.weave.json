@@ -1,0 +1,67 @@
+{
+  "version": 2,
+  "name": "Quiet atlas",
+  "seed": 173205,
+  "background": "#151a1c",
+  "aspect": "square",
+  "layers": [
+    {
+      "id": "atlas-a",
+      "name": "Chalk topography",
+      "visible": true,
+      "relations": [
+        {
+          "id": "atlas-a-source",
+          "name": "Binomial field",
+          "enabled": true,
+          "locked": false,
+          "animations": {},
+          "kind": "source",
+          "source": "binomial",
+          "combine": "mix",
+          "amount": 0.5,
+          "prime": "5",
+          "mode": "valuation",
+          "offset": "0",
+          "step": "1",
+          "axis": "y",
+          "frequency": 4,
+          "phase": 0,
+          "wave": "sine"
+        }
+      ],
+      "displacement": 0,
+      "style": "contours",
+      "projection": "plane",
+      "colors": [
+        "#4b565a",
+        "#8a9696",
+        "#c2c8ba",
+        "#f2eee0"
+      ],
+      "palette": "chalk",
+      "opacity": 0.9,
+      "blend": "screen",
+      "detail": 192,
+      "lineWidth": 0.7,
+      "contrast": 1.15,
+      "threshold": 0.03,
+      "rotation": -8,
+      "scale": 0.94,
+      "twist": 0.7,
+      "warp": 0.75,
+      "symmetry": 8,
+      "mirror": false,
+      "jitter": 0.05,
+      "turns": 2.4,
+      "contours": 6
+    }
+  ],
+  "motion": {
+    "rotate": true,
+    "twist": true,
+    "speed": 5,
+    "amplitude": 0.35,
+    "time": 0
+  }
+}

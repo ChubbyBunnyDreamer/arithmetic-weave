@@ -1,0 +1,243 @@
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { flushSync } from 'react-dom';
+import { ArrowDown, ArrowUp, Check, ChevronDown, CircleHelp, Copy, Download, Eye, EyeOff, FileJson, FolderOpen, Grid2X2, Layers3, Leaf, LockKeyhole, Maximize2, Palette, Pause, Play, Plus, Redo2, RotateCcw, Settings2, Shuffle, SlidersHorizontal, Sparkles, Square, Trash2, Undo2, UnlockKeyhole, Waves, X } from 'lucide-react';
+import RelationEditor from './components/RelationEditor';
+import PresetLibrary, { SavePresetDialog } from './components/PresetLibrary';
+import { hasRelationAnimation } from './lib/relations';
+import { projectFromFile } from './lib/svg';
+import Artboard from './components/Artboard';
+import PresetThumbnail from './components/PresetThumbnail';
+import { DraftInput, IconButton, Modal, Range, Section, Select, Toggle } from './components/Controls';
+import { useProject } from './hooks/useProject';
+import { createLayer, dimensions, PALETTES, serializeProject, type Layer, type Locks, type Project } from './lib/model';
+import { freshPreset, PRESETS, varyProject } from './lib/presets';
+import { Renderer } from './lib/worker-client';
+
+function WeaveMark({ size = 32 }: { size?: number }) {
+  return <svg width={size} height={size} viewBox="0 0 40 40" fill="none" aria-hidden="true"><g stroke="currentColor" strokeWidth="1.25"><ellipse cx="20" cy="20" rx="8.5" ry="17" /><ellipse cx="20" cy="20" rx="8.5" ry="17" transform="rotate(60 20 20)" /><ellipse cx="20" cy="20" rx="8.5" ry="17" transform="rotate(120 20 20)" /><circle cx="20" cy="20" r="3" /></g></svg>;
+}
+
+function download(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob), a = document.createElement('a');
+  a.href = url; a.download = filename; a.click(); setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+function fileName(name: string) { return name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'arithmetic-weave'; }
+function nextSeed() { return crypto.getRandomValues(new Uint32Array(1))[0]; }
+
+export default function App() {
+  const { project, getCurrent, edit, begin, end, goBack, goForward, canUndo, canRedo, saved, ready } = useProject();
+  const [selected, setSelected] = useState(project.layers[0].id);
+  const layer = project.layers.find(l => l.id === selected) ?? project.layers[0];
+  const [playing, setPlaying] = useState(false), [elapsed, setElapsed] = useState(project.motion.time);
+  const clock = useRef(project.motion.time);
+  const [editSession, resetDrafts] = useState(0);
+  const undoProject = useCallback(() => { setPlaying(false); const p = goBack(); resetDrafts(n => n + 1); clock.current = p.motion.time; setElapsed(p.motion.time); }, [goBack]);
+  const redoProject = useCallback(() => { setPlaying(false); const p = goForward(); resetDrafts(n => n + 1); clock.current = p.motion.time; setElapsed(p.motion.time); }, [goForward]);
+  const [tab, setTab] = useState<'design' | 'motion'>('design');
+  const [mobilePanel, setMobilePanel] = useState(false);
+  const controlsButton = useRef<HTMLButtonElement>(null);
+  const inspector = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!mobilePanel) return;
+    inspector.current?.querySelector<HTMLButtonElement>('.close-controls')?.focus();
+    const viewport = window.matchMedia('(max-width:700px)');
+    const resize = () => { if (!viewport.matches) setMobilePanel(false); };
+    viewport.addEventListener('change', resize);
+    return () => { viewport.removeEventListener('change', resize); controlsButton.current?.focus(); };
+  }, [mobilePanel]);
+  const [modal, setModal] = useState<'export' | 'help' | 'gallery' | 'savePreset' | null>(null);
+  const [toast, setToast] = useState('');
+  const [locks, setLocks] = useState<Locks>({ structure: false, geometry: false, colors: false });
+  const [exportSize, setExportSize] = useState(2048), [transparent, setTransparent] = useState(false), [exporting, setExporting] = useState(false);
+  const [loadedPresetId, setLoadedPresetId] = useState<string>();
+  const [notices, setNotices] = useState<Record<string, string>>({});
+  const [layerPage, setLayerPage] = useState(0);
+  const [exportFormat, setExportFormat] = useState<'svg' | 'export'>('svg');
+  const [exportProgress, setExportProgress] = useState('');
+  const exportEngine = useRef<Renderer | null>(null);
+  const input = useRef<HTMLInputElement>(null);
+  const notify = useCallback((message: string) => setToast(message), []);
+  const onFrame = useCallback((time: number) => setElapsed(time), []);
+
+  useEffect(() => { clock.current = project.motion.time; setElapsed(project.motion.time); }, [project.motion.time]);
+  useEffect(() => { setLayerPage(page => Math.min(page, Math.max(0, Math.ceil(project.layers.length / 20) - 1))); }, [project.layers.length]);
+  useEffect(() => { if (!toast) return; const id = setTimeout(() => setToast(''), 6000); return () => clearTimeout(id); }, [toast]);
+
+  const patchLayer = (patch: Partial<Layer>) => edit(p => ({ ...p, layers: p.layers.map(l => l.id === layer.id ? { ...l, ...patch } : l) }));
+  const patchMotion = (patch: Partial<Project['motion']>) => edit(p => ({ ...p, motion: { ...p.motion, ...patch } }));
+  const snapshot = useCallback((): Project => ({ ...project, motion: { ...project.motion, time: clock.current } }), [project]);
+  const save = useCallback(() => {
+    const active = document.activeElement;
+    // Blur commits a focused draft before the shortcut reads the history snapshot.
+    if (active instanceof HTMLInputElement && active.hasAttribute('data-draft')) flushSync(() => active.blur());
+    const invalid = document.querySelector<HTMLInputElement>('input[data-draft][aria-invalid="true"]');
+    if (invalid) {
+      if (invalid.closest('.inspector') && window.matchMedia('(max-width:700px)').matches) flushSync(() => setMobilePanel(true));
+      for (let parent = invalid.parentElement; parent; parent = parent.parentElement) {
+        if (parent instanceof HTMLDetailsElement) parent.open = true;
+      }
+      invalid.focus();
+      notify(`Check ${invalid.getAttribute('aria-label')} before saving.`);
+      return;
+    }
+    const current = getCurrent();
+    const target = { ...current, motion: { ...current.motion, time: clock.current } };
+    download(new Blob([serializeProject(target)], { type: 'application/json' }), `${fileName(current.name)}.weave.json`);
+    notify('Project downloaded. Open this file to continue on any device.');
+  }, [getCurrent, notify]);
+  const pause = () => { setPlaying(false); patchMotion({ time: clock.current }); };
+  const togglePlayback = () => { if (playing) pause(); else if (!project.motion.rotate && !project.motion.twist && !project.layers.some(l => hasRelationAnimation(l.relations))) notify('Enable an animation on a relation or in the Motion panel first.'); else setPlaying(true); };
+
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement;
+      const typing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable;
+      if (e.ctrlKey || e.metaKey) {
+        if (e.key.toLowerCase() === 's') { e.preventDefault(); if (!document.querySelector('dialog[open]')) save(); }
+        if (e.key.toLowerCase() === 'z' && !typing && !document.querySelector('dialog[open]')) { e.preventDefault(); if (e.shiftKey) redoProject(); else undoProject(); }
+      }
+    };
+    window.addEventListener('keydown', key); return () => window.removeEventListener('keydown', key);
+  }, [save, undoProject, redoProject]);
+
+  const load = (p: Project, presetId?: string) => {
+    resetDrafts(n => n + 1); setLoadedPresetId(presetId); setLayerPage(0);
+    setPlaying(false); clock.current = p.motion.time; setElapsed(p.motion.time); edit(structuredClone(p)); setSelected(p.layers[0].id);
+  };
+  const importFile = async (file?: File) => {
+    if (!file) return;
+    try {
+      const p = projectFromFile(await file.text()); load(p); notify(`Opened “${p.name}”.`);
+    } catch (e) { notify(e instanceof SyntaxError ? 'This file is not a valid project. Choose .weave.json or a studio SVG.' : e instanceof Error ? e.message : 'Could not open the project.'); }
+    if (input.current) input.current.value = '';
+  };
+  const addLayer = (duplicate = false) => {
+    const next = duplicate ? { ...structuredClone(layer), relations: layer.relations.map(r => ({ ...structuredClone(r), id: crypto.randomUUID() })), id: crypto.randomUUID(), name: `${layer.name.slice(0, 53)} copy` } : { ...createLayer(), name: 'New weave' };
+    edit(p => ({ ...p, layers: [...p.layers, next] })); setSelected(next.id); setLayerPage(Math.floor(project.layers.length / 20));
+  };
+  const moveLayer = (direction: number) => {
+    const index = project.layers.findIndex(l => l.id === layer.id), next = index + direction;
+    if (next < 0 || next >= project.layers.length) return;
+    const layers = [...project.layers]; [layers[index], layers[next]] = [layers[next], layers[index]]; edit({ ...project, layers }); setLayerPage(Math.floor(next / 20));
+  };
+  const makeVariation = (gentle: boolean) => {
+    if (Object.values(locks).every(Boolean)) { notify('Unlock a parameter group to create a variation.'); return; }
+    setPlaying(false); clock.current = 0; setElapsed(0); edit(varyProject(snapshot(), nextSeed(), locks, gentle));
+  };
+  const savePreset = () => { if (playing) pause(); setModal('savePreset'); };
+  const exportArtwork = async (format = exportFormat, target = snapshot(), close = true) => {
+    setExporting(true); setExportProgress('Preparing vector geometry…'); const engine = new Renderer(); exportEngine.current = engine;
+    try {
+      const [width, height] = dimensions(target.aspect, exportSize);
+      const result = await engine.render({ type: format, project: target, width, height, time: target.motion.time, quality: 1, transparent }, setExportProgress);
+      if (!result.blob) throw new Error('Export failed. Please try again.');
+      download(result.blob, `${fileName(target.name)}.${format === 'svg' ? 'svg' : 'png'}`);
+      notify(format === 'svg' ? 'SVG downloaded with its editable recipe.' : `PNG downloaded at ${width} × ${height} pixels.`);
+      if (close) setModal(null);
+    } catch (e) { if (!(e instanceof Error && e.name === 'AbortError')) notify(e instanceof Error ? e.message : 'Export failed.'); }
+    finally { engine.dispose(); exportEngine.current = null; setExporting(false); }
+  };
+  const range = (label: string, key: keyof Layer, min: number, max: number, step = 0.01, suffix?: string) => <Range label={label} value={layer[key] as number} min={min} max={max} step={step} suffix={suffix} begin={begin} end={end} onChange={v => patchLayer({ [key]: v })} />;
+  const visiblePrimes = project.layers.filter(l => l.visible).flatMap(l => l.relations.filter(r => r.enabled && r.kind === 'source' && !['wave', 'noise'].includes(r.source)).map(r => r.kind === 'source' ? r.prime : '')).slice(0, 5);
+  const activePreset = PRESETS.find(p => p.project.name === project.name)?.id;
+
+  return <div className="app">
+    <header className="app-header" inert={mobilePanel}>
+      <a className="brand" href="./" onClick={e => e.preventDefault()} aria-label="Arithmetic Weave studio"><span className="brand-symbol"><WeaveMark /></span><span>arithmetic<span className="brand-light">weave</span><small>GENERATIVE ART STUDIO</small></span></a>
+      <div className="header-note"><span className="little-line" /> An exploration of numbers & form</div>
+      <div className="header-actions">
+        <IconButton label="Help and manual" onClick={() => setModal('help')}><CircleHelp size={19} /></IconButton><span className="header-divider" />
+        <button className="button subtle open-button" aria-label="Open project" onClick={() => input.current?.click()}><FolderOpen size={16} /><span>Open</span></button>
+        <button className="button subtle preset-save-button" aria-label="Save preset" onClick={savePreset}><Plus size={16} /><span>Save preset</span></button>
+        <button className="button subtle save-button" aria-label="Save project" onClick={save}><FileJson size={16} /><span>Save project</span></button>
+        <button className="button primary" onClick={() => { if (playing) pause(); setModal('export'); }}><Download size={16} /><span>Export</span><span className="export-extension">SVG</span></button>
+      </div>
+      <input ref={input} className="visually-hidden" type="file" accept=".json,.svg,application/json,image/svg+xml" aria-label="Open project file" onChange={e => void importFile(e.target.files?.[0])} />
+    </header>
+
+    <main className="workspace">
+      <section inert={mobilePanel} className="studio" aria-label="Artwork workspace">
+        <div className="studio-topbar">
+          <div className="project-heading"><div className="project-title-row"><DraftInput key={editSession} label="Project name" className="project-name" value={project.name} maxLength={80} onCommit={name => edit(p => ({ ...p, name }))} /><ChevronDown size={13} aria-hidden="true" /></div><span className="save-status">{saved === 'saved' ? <><Check size={11} /> Saved on this device</> : saved === 'saving' ? 'Saving locally…' : 'Local storage unavailable · download to save'}</span></div>
+          <div className="studio-actions"><div className="history-buttons"><IconButton label="Undo" onClick={undoProject} disabled={!canUndo}><Undo2 size={17} /></IconButton><IconButton label="Redo" onClick={redoProject} disabled={!canRedo}><Redo2 size={17} /></IconButton></div><span className="tool-divider" /><button className="button text-button gallery-button" onClick={() => setModal('gallery')}><Grid2X2 size={15} /><span>Preset library</span></button></div>
+        </div>
+
+        <div className="stage" style={{ '--art-background': project.background } as React.CSSProperties}>
+          <div className="stage-caption"><span className="eyebrow">THE BEAUTY BETWEEN NUMBERS</span><span className="stage-subtitle">A little structure. Infinite possibility.</span></div>
+          <div className="stage-format"><span>{project.aspect === 'square' ? '1:1' : project.aspect === 'portrait' ? '3:4' : '4:3'}</span><Square size={12} /></div>
+          <Artboard key={ready ? 'ready' : 'restoring'} onNotices={setNotices} project={project} playing={playing} clock={clock} onError={notify} onFrame={onFrame} />
+          <div className="stage-footnote"><span className="formula-label">{visiblePrimes.length ? visiblePrimes.map(p => `p ${p}`).join(' / ') : project.layers.some(l => l.visible) ? 'Procedural field' : 'All layers hidden'}</span><span>{project.layers.filter(l => l.visible).length} {project.layers.filter(l => l.visible).length === 1 ? 'layer' : 'layers'} · seed {project.seed}</span></div>
+          <button className={`play-button ${playing ? 'playing' : ''}`} onClick={togglePlayback} aria-label={playing ? 'Pause animation' : 'Play animation'} title={playing ? 'Pause animation' : 'Play animation'}>{playing ? <Pause size={16} fill="currentColor" /> : <Play size={16} fill="currentColor" />}<span>{playing ? 'Pause' : 'Bring it to life'}</span></button>
+        </div>
+
+        <div className="preset-tray"><div className="tray-heading"><span className="eyebrow">A PLACE TO BEGIN</span><button onClick={() => setModal('gallery')}>Explore presets <Plus size={12} /></button></div><div className="preset-strip">{PRESETS.map((p, index) => <button key={p.id} className={`preset-card ${activePreset === p.id ? 'selected' : ''}`} onClick={() => load(freshPreset(index))} aria-label={`Load ${p.project.name} preset`}><div className="preset-image"><PresetThumbnail project={p.project} />{activePreset === p.id && <span className="preset-selected"><Check size={10} /></span>}</div><span>{p.project.name}</span><small>{p.category}</small></button>)}</div></div>
+        <footer className="studio-footer"><span><WeaveMark size={14} /> Made of mathematics. Shaped by you.</span><button onClick={() => setModal('help')}>About the process <CircleHelp size={12} /></button></footer>
+      </section>
+
+      {mobilePanel && <button className="panel-backdrop" tabIndex={-1} aria-hidden="true" onClick={() => setMobilePanel(false)} />}
+      <aside ref={inspector} id="artwork-controls" role={mobilePanel ? 'dialog' : undefined} aria-modal={mobilePanel || undefined}
+        onKeyDown={event => {
+          if (mobilePanel && event.key === 'Escape' && !document.querySelector('dialog[open]')) {
+            event.preventDefault(); setMobilePanel(false);
+          }
+        }} className={`inspector ${mobilePanel ? 'mobile-open' : ''}`} aria-label="Artwork controls">
+        <div className="inspector-heading"><div className="inspector-tabs"><button className={tab === 'design' ? 'selected' : ''} onClick={() => setTab('design')}><SlidersHorizontal size={15} /> Design</button><button className={tab === 'motion' ? 'selected' : ''} onClick={() => setTab('motion')}><Waves size={16} /> Motion</button></div><IconButton className="close-controls" label="Close controls" onClick={() => setMobilePanel(false)}><X size={19} /></IconButton><span className="inspector-heading-icon"><Settings2 size={16} /></span></div>
+        <div className="inspector-scroll" key={`${editSession}-${layer.id}`}>
+          {tab === 'design' ? <>
+            <Section title="Layers" icon={<Layers3 size={15} />} badge={<span className="count-badge">{project.layers.length}</span>}>
+              <div className="layer-list">{project.layers.slice(layerPage * 20, (layerPage + 1) * 20).map((l, localIndex) => <div className={`layer-row ${layer.id === l.id ? 'selected' : ''}`} key={l.id}><button className="layer-select" onClick={() => setSelected(l.id)} aria-pressed={layer.id === l.id}><span className="layer-swatch" style={{ background: `linear-gradient(135deg, ${l.colors[1]}, ${l.colors[3]})` }}><WeaveMark size={22} /></span><span><strong>{l.name}</strong><small>{l.relations.length} relations <span>·</span> {l.style}</small></span></button><IconButton label={`${l.visible ? 'Hide' : 'Show'} layer ${layerPage * 20 + localIndex + 1}`} onClick={() => edit(p => ({ ...p, layers: p.layers.map(item => item.id === l.id ? { ...item, visible: !item.visible } : item) }))}>{l.visible ? <Eye size={14} /> : <EyeOff size={14} />}</IconButton></div>)}</div>
+              {project.layers.length > 20 && <div className="list-pagination"><button disabled={!layerPage} onClick={() => setLayerPage(layerPage - 1)}>Previous</button><span>{layerPage * 20 + 1}–{Math.min(project.layers.length, (layerPage + 1) * 20)} / {project.layers.length}</span><button disabled={(layerPage + 1) * 20 >= project.layers.length} onClick={() => setLayerPage(layerPage + 1)}>Next</button></div>}
+              <div className="layer-actions"><button className="add-layer" onClick={() => addLayer()}><Plus size={13} /> Add layer</button><div><IconButton label="Move layer up" disabled={project.layers[0].id === layer.id} onClick={() => moveLayer(-1)}><ArrowUp size={13} /></IconButton><IconButton label="Move layer down" disabled={project.layers.at(-1)!.id === layer.id} onClick={() => moveLayer(1)}><ArrowDown size={13} /></IconButton><IconButton label="Duplicate layer" onClick={() => addLayer(true)}><Copy size={13} /></IconButton><IconButton label="Delete layer" disabled={project.layers.length <= 1} onClick={() => { const layers = project.layers.filter(l => l.id !== layer.id); edit({ ...project, layers }); setSelected(layers[0].id); }}><Trash2 size={13} /></IconButton></div></div>
+              <label className="layer-name-field"><span>Layer name</span><DraftInput label="Layer name" value={layer.name} maxLength={60} onCommit={name => patchLayer({ name })} /></label>
+              <div className="two-fields"><Select label="Blend mode" value={layer.blend} onChange={blend => patchLayer({ blend })} options={[{ value: 'source-over', label: 'Normal' }, { value: 'screen', label: 'Screen' }, { value: 'multiply', label: 'Multiply' }, { value: 'difference', label: 'Difference' }]} /><div className="opacity-field">{range('Opacity', 'opacity', 0, 1, 0.01, '%')}</div></div>
+            </Section>
+            <Section title="Relations" icon={<Waves size={15} />} badge={<span className="count-badge">{layer.relations.length}</span>}>
+              <RelationEditor key={layer.id} relations={layer.relations} onChange={relations => patchLayer({ relations })} notices={notices} detail={layer.detail} begin={begin} end={end} />
+            </Section>
+            <Section title="Form & structure" icon={<Leaf size={15} />}>
+              <div className="field-label"><span>Drawing style</span></div><div className="segmented style-options" role="group" aria-label="Drawing style">{([['threads', <Waves size={17} />, 'Threads'], ['mosaic', <Grid2X2 size={17} />, 'Mosaic'], ['contours', <WeaveMark size={19} />, 'Contours']] as [Layer['style'], ReactNode, string][]).map(([value, icon, text]) => <button key={value} aria-pressed={layer.style === value} className={layer.style === value ? 'selected' : ''} onClick={() => patchLayer({ style: value })}>{icon}<span>{text}</span></button>)}</div>
+              <Select label="Projection" value={layer.projection} onChange={projection => patchLayer({ projection })} options={[{ value: 'rosette', label: 'Rosette' }, { value: 'plane', label: 'Plane' }, { value: 'spiral', label: 'Spiral' }]} />
+              {range('Pattern detail', 'detail', 32, 256, 16)}
+              {layer.projection === 'rosette' && range('Petal symmetry', 'symmetry', 1, 24, 1)}
+              {layer.projection === 'spiral' && <>{range('Spiral turns', 'turns', 0.5, 6, 0.1)}{range('Ripple symmetry', 'symmetry', 1, 24, 1)}</>}
+              {layer.style === 'contours' && range('Contour levels', 'contours', 2, 16, 1)}
+              {range('Field displacement', 'displacement', 0, 0.5, 0.01)}
+              {range('Scale', 'scale', 0.3, 1.5, 0.01, '%')}
+              <Toggle label="Mirror pattern" checked={layer.mirror} onChange={mirror => patchLayer({ mirror })} />
+            </Section>
+            <Section title="Color & texture" icon={<Palette size={15} />}>
+              <div className="field-label"><span>Palette</span><span className="tiny-note">{PALETTES.find(p => p.id === layer.palette)?.name ?? 'Custom palette'}</span></div><div className="palette-picker" role="group" aria-label="Color palette">{PALETTES.map(p => <button key={p.id} title={p.name} aria-label={p.name} aria-pressed={layer.palette === p.id} className={layer.palette === p.id ? 'selected' : ''} onClick={() => patchLayer({ palette: p.id, colors: [...p.colors] })}>{p.colors.map((color, i) => <span key={i} style={{ background: color }} />)}</button>)}</div>
+              <div className="custom-colors">{layer.colors.map((color, index) => <label key={index} title={`Palette color ${index + 1}`}><input type="color" aria-label={`Palette color ${index + 1}`} value={color} onChange={e => { const colors = [...layer.colors]; colors[index] = e.target.value; patchLayer({ colors, palette: 'custom' }); }} /><span>{index + 1}</span></label>)}<span>Make it your own</span></div>
+              {layer.style !== 'mosaic' && range('Line weight', 'lineWidth', 0.15, 3, 0.05)}
+              {range('Contrast', 'contrast', 0.25, 3, 0.05)}
+              {range('Cutout threshold', 'threshold', 0, 0.95, 0.01, '%')}
+              {range('Grain', 'jitter', 0, 1, 0.01, '%')}
+            </Section>
+            <Section title="Deformation" icon={<Waves size={15} />} open={false}>
+              {range('Rotation', 'rotation', -180, 180, 1, '°')}{range('Twist', 'twist', -6, 6, 0.05)}{range('Organic warp', 'warp', 0, 2, 0.01)}
+            </Section>
+            <Section title="Composition" icon={<Maximize2 size={15} />} open={false}>
+              <Select label="Artboard format" value={project.aspect} onChange={aspect => edit({ ...project, aspect })} options={[{ value: 'square', label: 'Square · 1:1' }, { value: 'portrait', label: 'Portrait · 3:4' }, { value: 'landscape', label: 'Landscape · 4:3' }]} />
+              <label className="background-field"><span>Background</span><span className="background-value">{project.background}<input aria-label="Background color" type="color" value={project.background} onChange={e => edit({ ...project, background: e.target.value })} /></span></label>
+              <label className="seed-field"><span>Random seed</span><DraftInput label="Random seed" value={String(project.seed)} inputMode="numeric" validate={raw => {
+                if (!/^\d+$/.test(raw) || Number(raw) > 4294967295) throw new Error('Enter a whole number from 0 to 4294967295.');
+                return String(Number(raw));
+              }} onCommit={raw => edit(p => ({ ...p, seed: Number(raw) }))} /></label>
+              <button className="button full secondary" onClick={savePreset}><Plus size={15} /> Save to preset library</button>
+            </Section>
+          </> : <div className="motion-panel"><div className="motion-intro"><span className="motion-symbol"><Waves size={30} /></span><p className="eyebrow">PATTERNS IN MOTION</p><h2>Let the weave breathe.</h2><p>Turn a still composition into a slow, living study of shape and symmetry.</p></div><Toggle label="Rotation" hint="A continuous turn around the center" checked={project.motion.rotate} onChange={rotate => patchMotion({ rotate })} /><Toggle label="Breathing twist" hint="A gentle, periodic deformation" checked={project.motion.twist} onChange={twist => patchMotion({ twist })} /><Range label="Motion speed" value={project.motion.speed} min={1} max={30} step={1} begin={begin} end={end} onChange={speed => patchMotion({ speed })} /><Range label="Breath amplitude" value={project.motion.amplitude} min={0} max={2} step={0.05} begin={begin} end={end} onChange={amplitude => patchMotion({ amplitude })} /><div className="motion-time"><span>PLAYHEAD</span><output>{Math.floor(elapsed / 60).toString().padStart(2, '0')}:{(elapsed % 60).toFixed(1).padStart(4, '0')}</output></div><div className="motion-buttons"><button className="button primary" onClick={togglePlayback}>{playing ? <Pause size={16} /> : <Play size={16} />}{playing ? 'Pause' : 'Play animation'}</button><IconButton label="Restart animation" onClick={() => { clock.current = 0; setElapsed(0); patchMotion({ time: 0 }); }}><RotateCcw size={17} /></IconButton></div><p className="panel-hint">Animate individual relation parameters using their wave buttons in Design. Pause at a moment you love, then export it as a full-resolution image. Playback uses a lighter preview.</p></div>}
+        </div>
+        <div className="variation-panel"><div className="variation-label"><span className="eyebrow">LEAVE ROOM FOR CHANCE</span><Sparkles size={13} /></div><div className="variation-buttons"><button className="button primary" onClick={() => makeVariation(false)}><Shuffle size={15} /> New composition</button><button className="button secondary" onClick={() => makeVariation(true)} title="Make a gentle variation"><Sparkles size={15} /> Mutate</button></div><div className="locks"><span>Keep</span>{(['structure', 'geometry', 'colors'] as const).map(key => <button key={key} className={locks[key] ? 'locked' : ''} aria-pressed={locks[key]} title={`${locks[key] ? 'Unlock' : 'Lock'} ${key} during randomization`} onClick={() => setLocks(v => ({ ...v, [key]: !v[key] }))}>{locks[key] ? <LockKeyhole size={10} /> : <UnlockKeyhole size={10} />}{key === 'colors' ? 'color' : key}</button>)}</div></div>
+      </aside>
+    </main>
+    {!ready && <div className="restore-indicator" role="status">Restoring your local studio…</div>}
+    <button ref={controlsButton} inert={mobilePanel} aria-controls="artwork-controls" aria-expanded={mobilePanel} className="mobile-controls-button button primary" onClick={() => setMobilePanel(true)}><SlidersHorizontal size={16} /> Open controls</button>
+    {toast && <div className="toast" role="status"><span>{toast}</span><IconButton label="Dismiss notification" onClick={() => setToast('')}><X size={15} /></IconButton></div>}
+
+    {modal === 'export' && <Modal title="Take your weave with you." subtitle="True vector paths, or a full-resolution PNG." onClose={() => { if (!exporting) setModal(null); }}><div className="export-preview"><PresetThumbnail project={project} /><div><strong>{project.name}</strong><span>{project.layers.length} layers · editable recipe</span></div></div><Select label="Export format" value={exportFormat} onChange={setExportFormat} options={[{ value: 'svg', label: 'SVG · Vector + editable recipe' }, { value: 'export', label: 'PNG · Raster image' }]} /><Select label="Resolution · longest side" value={String(exportSize)} onChange={v => setExportSize(Number(v))} options={[{ value: '1024', label: '1024 px · Small' }, { value: '2048', label: '2048 px · Recommended' }, { value: '4096', label: '4096 px · Large' }]} /><Toggle label="Transparent background" checked={transparent} onChange={setTransparent} /><p className="panel-hint">{exportFormat === 'svg' ? 'SVG keeps its paths sharp at any zoom. Open it here to recover every editable relation.' : `${dimensions(project.aspect, exportSize).join(' × ')} pixels.`} Preview pan and zoom are excluded.</p><button className="button primary full export-submit" disabled={exporting} onClick={() => void exportArtwork()}>{exporting ? <span className="spinner" /> : <Download size={16} />}{exporting ? 'Rendering…' : `Download ${exportFormat === 'svg' ? 'SVG' : 'PNG'}`}</button>{exporting && <div className="export-work"><p role="status">{exportProgress}</p><button className="button secondary full" onClick={() => exportEngine.current?.cancel()}>Cancel export</button></div>}</Modal>}
+    {modal === 'savePreset' && <SavePresetDialog project={snapshot()} existingId={loadedPresetId} onClose={() => setModal(null)} onSaved={id => { setLoadedPresetId(id); setModal(null); }} notify={notify} />}
+    {modal === 'gallery' && <PresetLibrary current={snapshot()} onLoad={load} onClose={() => setModal(null)} onSave={savePreset} onDownload={p => { void exportArtwork('svg', p, false); }} notify={notify} />}
+
+    {modal === 'help' && <Modal title="Numbers in. Wonder out." subtitle="A small guide to your arithmetic art studio." onClose={() => setModal(null)} wide><div className="help-content"><div className="help-callout"><WeaveMark size={44} /><p>Arithmetic Weave turns the hidden structure of factorials and prime numbers into a material you can shape.</p></div><div className="help-columns"><section><h3>Try one complete edit</h3><p>Choose Tidal memory below the canvas. On a phone, tap Open controls. In Layers, type 75 in Opacity (%) and press Enter. Close the controls on mobile, then use Undo and Redo to compare. Choose Save project, reopen the downloaded file with Open, then choose Export and download a PNG or editable SVG.</p><h3>Start with a feeling</h3><p>Choose a preset below the canvas. Select a layer, open Relations, try any 64-bit prime, and explore Threads, Mosaic, or Contours. Switch the projection to reshape the same pattern.</p><h3>Build your composition</h3><p>Add as many layers as your composition needs. Select their palettes, change opacity and blend modes, and use cutout threshold to reveal space between marks. Scale, twist, and organic warp change the geometry.</p><h3>Make happy accidents</h3><p>New composition makes a bold variation. Mutate makes a smaller one. Lock structure, geometry, or color to keep that group unchanged. The seed makes every result reproducible.</p></section><section><h3>Keep a moment</h3><p>The Motion panel animates rotation and breathing twist. Wave buttons beside relation parameters animate the rules themselves. Pause to refine the result, then export SVG with an editable recipe or PNG at up to 4096 pixels. Zoom and pan affect only your view.</p><h3>Save your work</h3><p>The last project is saved on this device automatically. Save project downloads a .weave.json file containing every setting and the playhead. Use Open to restore JSON or a studio SVG on another device. Save preset keeps a named local favorite; the library supports updating, renaming, and duplicating it.</p><h3>Move freely</h3><p>Drag to pan, pinch to zoom, or use the canvas toolbar. Double-click to fit the artboard. Undo and redo are available in the top bar. A slider gesture counts as one edit.</p></section></div><section className="math-explanation"><span className="eyebrow">BEHIND THE THREADS</span><h3>Factorials meet prime numbers.</h3><p>A binomial source samples a coefficient: C(i + j, i) = (i + j)! / (i! j!). Prime multiplicity counts how often the selected prime divides this number. Modular residues use the remainder after division by that prime.</p><p>Legendre’s formula computes factorial exponents without huge numbers. Lucas’s theorem computes residues digit by digit. Kummer’s theorem gives a surprising interpretation: the prime exponent is the number of carries when adding i and j in base p.</p><p>Add relation combines new sources with the result above them. Transformations resample or reshape that field. Sources also include factorials, integers, digit sums, waves, and smooth seeded noise. Their values become color, displacement, masks, and contours. Geometry and seeded grain are artistic transformations of the exact arithmetic field.</p><a href="https://dms.umontreal.ca/~andrew/Binomial/intro.html" target="_blank" rel="noreferrer">Read the mathematical background</a></section><div className="keyboard-shortcuts"><span><kbd>Ctrl / ⌘</kbd> + <kbd>S</kbd> Save project</span><span><kbd>Ctrl / ⌘</kbd> + <kbd>Z</kbd> Undo</span><span><kbd>Ctrl / ⌘</kbd> + <kbd>Shift</kbd> + <kbd>Z</kbd> Redo</span></div></div></Modal>}
+  </div>;
+}

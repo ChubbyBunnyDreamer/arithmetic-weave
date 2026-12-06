@@ -1,0 +1,67 @@
+{
+  "version": 2,
+  "name": "Tidal memory",
+  "seed": 314159,
+  "background": "#0c171e",
+  "aspect": "square",
+  "layers": [
+    {
+      "id": "tidal-a",
+      "name": "Tidal threads",
+      "visible": true,
+      "relations": [
+        {
+          "id": "tidal-a-source",
+          "name": "Binomial field",
+          "enabled": true,
+          "locked": false,
+          "animations": {},
+          "kind": "source",
+          "source": "binomial",
+          "combine": "mix",
+          "amount": 0.5,
+          "prime": "5",
+          "mode": "residue",
+          "offset": "0",
+          "step": "1",
+          "axis": "y",
+          "frequency": 4,
+          "phase": 0,
+          "wave": "sine"
+        }
+      ],
+      "displacement": 0,
+      "style": "threads",
+      "projection": "spiral",
+      "colors": [
+        "#16384a",
+        "#277e91",
+        "#7ecfc5",
+        "#deefd3"
+      ],
+      "palette": "lagoon",
+      "opacity": 0.9,
+      "blend": "screen",
+      "detail": 176,
+      "lineWidth": 0.75,
+      "contrast": 1.15,
+      "threshold": 0.08,
+      "rotation": 0,
+      "scale": 1,
+      "twist": -0.2,
+      "warp": 0.45,
+      "symmetry": 5,
+      "mirror": true,
+      "jitter": 0.05,
+      "turns": 2.8,
+      "contours": 7
+    }
+  ],
+  "motion": {
+    "rotate": true,
+    "twist": true,
+    "speed": 5,
+    "amplitude": 0.35,
+    "time": 0
+  }
+}

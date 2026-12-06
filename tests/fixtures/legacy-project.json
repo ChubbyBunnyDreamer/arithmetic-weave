@@ -1,0 +1,78 @@
+{
+  "version": 1,
+  "name": "Verdant resonance",
+  "seed": 271828,
+  "background": "#111b1b",
+  "aspect": "square",
+  "layers": [
+    {
+      "id": "verdant-a",
+      "name": "Lichen filaments",
+      "visible": true,
+      "prime": 3,
+      "mode": "valuation",
+      "style": "threads",
+      "projection": "rosette",
+      "colors": [
+        "#244e48",
+        "#66a58c",
+        "#bdc999",
+        "#f0d6a0"
+      ],
+      "palette": "lichen",
+      "opacity": 0.9,
+      "blend": "screen",
+      "detail": 160,
+      "lineWidth": 0.65,
+      "contrast": 1.15,
+      "threshold": 0.03,
+      "rotation": 0,
+      "scale": 1,
+      "twist": 0.8,
+      "warp": 0.85,
+      "symmetry": 12,
+      "mirror": true,
+      "jitter": 0.05,
+      "turns": 2.4,
+      "contours": 7
+    },
+    {
+      "id": "verdant-b",
+      "name": "Golden undertone",
+      "visible": true,
+      "prime": 2,
+      "mode": "valuation",
+      "style": "contours",
+      "projection": "rosette",
+      "colors": [
+        "#472f41",
+        "#ab6557",
+        "#e8a57a",
+        "#f7d3a0"
+      ],
+      "palette": "copper",
+      "opacity": 0.38,
+      "blend": "screen",
+      "detail": 128,
+      "lineWidth": 0.5,
+      "contrast": 1.15,
+      "threshold": 0.03,
+      "rotation": 15,
+      "scale": 0.91,
+      "twist": -0.5,
+      "warp": 0.5,
+      "symmetry": 12,
+      "mirror": true,
+      "jitter": 0.05,
+      "turns": 2.4,
+      "contours": 5
+    }
+  ],
+  "motion": {
+    "rotate": true,
+    "twist": true,
+    "speed": 5,
+    "amplitude": 0.35,
+    "time": 0
+  }
+}
