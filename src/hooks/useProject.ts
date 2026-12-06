@@ -15,6 +15,7 @@ function restore() {
 export function useProject() {
   const [history, setHistory] = useState<History>(() => newHistory(restore()));
   const current = useRef(history), gesture = useRef<Project | null>(null);
+  const [editing, setEditing] = useState(false);
   const [ready, setReady] = useState(false);
   const changed = useRef(false);
   const [saved, setSaved] = useState<'saving' | 'saved' | 'unavailable'>('saving');
@@ -27,10 +28,10 @@ export function useProject() {
   }, [update]);
   // A slider previews many values, but its starting project is the single undo checkpoint.
   const getCurrent = useCallback(() => current.current.present, []);
-  const begin = useCallback(() => { if (!gesture.current) gesture.current = current.current.present; }, []);
+  const begin = useCallback(() => { if (!gesture.current) { gesture.current = current.current.present; setEditing(true); } }, []);
   const end = useCallback(() => {
     if (!gesture.current) return;
-    const h = current.current, base = gesture.current; gesture.current = null;
+    const h = current.current, base = gesture.current; gesture.current = null; setEditing(false);
     update(commit({ ...h, present: base }, h.present));
   }, [update]);
   const goBack = useCallback(() => { end(); const next = undo(current.current); update(next); return next.present; }, [end, update]);
@@ -56,5 +57,5 @@ export function useProject() {
     window.addEventListener('pagehide', persist);
     return () => window.removeEventListener('pagehide', persist);
   }, [ready]);
-  return { project: history.present, getCurrent, edit, begin, end, goBack, goForward, canUndo: history.past.length > 0, canRedo: history.future.length > 0, saved, ready };
+  return { project: history.present, editing, getCurrent, edit, begin, end, goBack, goForward, canUndo: history.past.length > 0, canRedo: history.future.length > 0, saved, ready };
 }

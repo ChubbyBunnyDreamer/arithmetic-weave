@@ -25,7 +25,7 @@ function fileName(name: string) { return name.toLowerCase().replace(/[^a-z0-9]+/
 function nextSeed() { return crypto.getRandomValues(new Uint32Array(1))[0]; }
 
 export default function App() {
-  const { project, getCurrent, edit, begin, end, goBack, goForward, canUndo, canRedo, saved, ready } = useProject();
+  const { project, editing, getCurrent, edit, begin, end, goBack, goForward, canUndo, canRedo, saved, ready } = useProject();
   const [selected, setSelected] = useState(project.layers[0].id);
   const layer = project.layers.find(l => l.id === selected) ?? project.layers[0];
   const [playing, setPlaying] = useState(false), [elapsed, setElapsed] = useState(project.motion.time);
@@ -57,6 +57,10 @@ export default function App() {
   const exportEngine = useRef<Renderer | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const notify = useCallback((message: string) => setToast(message), []);
+  const updateNotices = useCallback((next: Record<string, string>) => {
+    setNotices(previous => Object.keys(previous).length === Object.keys(next).length &&
+      Object.keys(next).every(key => previous[key] === next[key]) ? previous : next);
+  }, []);
   const onFrame = useCallback((time: number) => setElapsed(time), []);
 
   useEffect(() => { clock.current = project.motion.time; setElapsed(project.motion.time); }, [project.motion.time]);
@@ -165,7 +169,7 @@ export default function App() {
         <div className="stage" style={{ '--art-background': project.background } as React.CSSProperties}>
           <div className="stage-caption"><span className="eyebrow">THE BEAUTY BETWEEN NUMBERS</span><span className="stage-subtitle">A little structure. Infinite possibility.</span></div>
           <div className="stage-format"><span>{project.aspect === 'square' ? '1:1' : project.aspect === 'portrait' ? '3:4' : '4:3'}</span><Square size={12} /></div>
-          <Artboard key={ready ? 'ready' : 'restoring'} onNotices={setNotices} project={project} playing={playing} clock={clock} onError={notify} onFrame={onFrame} />
+          <Artboard key={ready ? 'ready' : 'restoring'} editing={editing} onNotices={updateNotices} project={project} playing={playing} clock={clock} onError={notify} onFrame={onFrame} />
           <div className="stage-footnote"><span className="formula-label">{visiblePrimes.length ? visiblePrimes.map(p => `p ${p}`).join(' / ') : project.layers.some(l => l.visible) ? 'Procedural field' : 'All layers hidden'}</span><span>{project.layers.filter(l => l.visible).length} {project.layers.filter(l => l.visible).length === 1 ? 'layer' : 'layers'} · seed {project.seed}</span></div>
           <button className={`play-button ${playing ? 'playing' : ''}`} onClick={togglePlayback} aria-label={playing ? 'Pause animation' : 'Play animation'} title={playing ? 'Pause animation' : 'Play animation'}>{playing ? <Pause size={16} fill="currentColor" /> : <Play size={16} fill="currentColor" />}<span>{playing ? 'Pause' : 'Bring it to life'}</span></button>
         </div>

@@ -85,3 +85,34 @@ test('restores the recorded playhead when undoing an edit after animation', asyn
   await page.getByRole('button', { name: 'Motion', exact: true }).click();
   await expect(page.locator('.motion-time output')).toHaveText('00:00.0');
 });
+
+test('rotation-only playback moves the artwork without requesting new geometry each frame', async ({ page }) => {
+  await page.addInitScript(() => {
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (message, ...args: any[]) {
+      if (message?.type === 'preview') document.documentElement.dataset.previews =
+        String(Number(document.documentElement.dataset.previews || 0) + 1);
+      return Reflect.apply(post, this, [message, ...args]);
+    };
+  });
+  const p = freshPreset();
+  p.motion.twist = false;
+  await page.goto('/');
+  await page.getByLabel('Open project file').setInputFiles({
+    name: 'rotation.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(p))
+  });
+  await expect(page.locator('.artwork path').first()).toBeAttached();
+  await page.getByRole('button', { name: 'Play animation', exact: true }).click();
+  const group = page.locator('.artwork g[transform^="rotate("]').first();
+  // Wait for the playback geometry and the serial thumbnail queue to settle.
+  await expect.poll(async () => {
+    const first = await page.locator('html').getAttribute('data-previews');
+    const before = await group.getAttribute('transform');
+    await page.waitForTimeout(300);
+    return first === await page.locator('html').getAttribute('data-previews') && before !== await group.getAttribute('transform');
+  }).toBe(true);
+  await page.getByRole('button', { name: 'Pause animation', exact: true }).click();
+  const paused = await group.getAttribute('transform');
+  await page.waitForTimeout(150);
+  await expect(group).toHaveAttribute('transform', paused!);
+});

@@ -88,13 +88,18 @@ async function drawThreads(ctx: Context, l: Layer, field: ScalarField, seed: num
       path.moveTo(...points[i]); smoothSegment(path, points, i, closed);
     }
   };
+  // The crossing filaments share each sample. Keep the unclosed grid for
+  // columns since a closed rosette row substitutes its first endpoint.
+  const grid: ReturnType<typeof vertex>[][] = [];
   for (let j = 0; j <= count; j++) {
     if (j % 16 === 0) await work.checkpoint();
-    filament(Array.from({ length: count + 1 }, (_, i) => vertex(i / count, j / count)), l.projection === 'rosette');
+    const row = Array.from({ length: count + 1 }, (_, i) => vertex(i / count, j / count));
+    grid.push(row);
+    filament(l.projection === 'rosette' ? row.slice() : row, l.projection === 'rosette');
   }
   for (let i = 0; i <= count; i++) {
     if (i % 16 === 0) await work.checkpoint();
-    filament(Array.from({ length: count + 1 }, (_, j) => vertex(i / count, j / count)));
+    filament(grid.map(row => row[i]));
   }
   ctx.lineWidth = l.lineWidth * 0.0015;
   ctx.lineCap = 'round'; ctx.lineJoin = 'round';
@@ -132,9 +137,12 @@ async function drawContours(ctx: Context, l: Layer, field: ScalarField, seed: nu
     for (let j = 0; j < count; j++) {
     if (j % 8 === 0) await work.checkpoint();
     for (let i = 0; i < count; i++) {
-      const u = i / count, v = j / count, d = 1 / count;
-      const corners: Point[] = [[u, v], [u + d, v], [u + d, v + d], [u, v + d]];
-      const f = [values[j * (count + 1) + i], values[j * (count + 1) + i + 1], values[(j + 1) * (count + 1) + i + 1], values[(j + 1) * (count + 1) + i]];
+      const k = j * (count + 1) + i;
+      const a = values[k], b = values[k + 1], c = values[k + count + 2], d = values[k + count + 1];
+      if ((a >= threshold) === (b >= threshold) && (a >= threshold) === (c >= threshold) && (a >= threshold) === (d >= threshold)) continue;
+      const u = i / count, v = j / count, spacing = 1 / count;
+      const corners: Point[] = [[u, v], [u + spacing, v], [u + spacing, v + spacing], [u, v + spacing]];
+      const f = [a, b, c, d];
       const crossings: Point[] = [];
       for (let edge = 0; edge < 4; edge++) {
         const next = (edge + 1) % 4;
