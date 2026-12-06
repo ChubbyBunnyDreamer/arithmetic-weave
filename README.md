@@ -2,6 +2,8 @@
 
 A browser-based generative art studio that turns factorials and prime numbers into woven textures, rosettes, spirals, and contour studies. Designed for desktop and touch screens, with an English interface and no account or backend.
 
+[Open the live studio](https://chubbybunnydreamer.github.io/arithmetic-weave/)
+
 ![Verdant resonance](examples/verdant.svg)
 
 ## Run the submission ZIP
