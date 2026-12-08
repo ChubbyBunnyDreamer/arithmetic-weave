@@ -1,10 +1,11 @@
 import { bigBinomialResidue, bigBinomialValuation, bigFactorialValuation, inverse, pointNoise } from './math';
-import { animatedParameter, type Relation, type SourceRelation } from './relations';
+import { animatedParameter, isAnimated, type Relation, type SourceRelation } from './relations';
 
 export type ScalarField = { values: Float32Array; size: number };
 export type Work = { checkpoint: (message?: string) => Promise<void> };
 export const immediate: Work = { checkpoint: async () => {} };
 const cache = new Map<string, ScalarField>();
+const constantFields = new WeakMap<ScalarField, boolean>();
 let bytes = 0;
 const clamp = (v: number) => Math.max(0, Math.min(1, v));
 function remember(key: string, field: ScalarField) {
@@ -38,28 +39,31 @@ export function sample(field: ScalarField, u: number, v: number, wrap = false) {
 
 async function sourceField(r: SourceRelation, size: number, seed: number, time: number, work: Work): Promise<ScalarField> {
   const frequency = animatedParameter(r, 'frequency', time), phase = animatedParameter(r, 'phase', time);
-  const key = JSON.stringify(['source', size, r.source, r.prime, r.mode, r.offset, r.step, r.axis, r.wave, frequency, phase, r.source === 'noise' ? seed : 0]);
-  const found = cached(key); if (found) return found;
+  const continuous = r.source === 'wave' || r.source === 'noise';
+  const varying = continuous && [r.animations.frequency, r.animations.phase].some(isAnimated);
+  const key = varying ? '' : JSON.stringify(['source', size, r.source, r.prime, r.mode, r.offset, r.step, r.axis, r.wave,
+    continuous ? frequency : 0, continuous ? phase : 0, r.source === 'noise' ? seed : 0]);
+  const found = key && cached(key); if (found) return found;
   const values = new Float32Array(size * size), p = BigInt(r.prime), offset = BigInt(r.offset), step = BigInt(r.step);
   const raw: bigint[] = []; let max = 1n;
+  const domain = continuous ? [] : Array.from({ length: 2 * size - 1 }, (_, index) => offset + step * BigInt(index));
+  const wave = r.wave === 'sine' ? Math.sin : Math.cos;
   // A row recurrence tracks units and p-exponents separately, including zero residues.
   // Its cost depends on grid detail, not the magnitude of p or the domain offset.
   const inverses = r.source === 'binomial' && r.axis === 'y' && r.mode === 'residue'
     ? Array.from({ length: size }, (_, i) => { let d = BigInt(i || 1); while (d % p === 0n) d /= p; return inverse(d, p); }) : [];
   for (let j = 0; j < size; j++) {
     if (j % 8 === 0) await work.checkpoint(`Computing ${r.name}`);
-    const domainY = offset + step * BigInt(j); let unit = 1n, exponent = 0n;
+    const domainY = domain[j]; let unit = 1n, exponent = 0n;
     for (let i = 0; i < size; i++) {
       const at = j * size + i;
-      const index = r.axis === 'x' ? i : r.axis === 'sum' ? i + j : j;
-      const n = offset + step * BigInt(index);
       if (r.source === 'wave') {
         const u = i / (size - 1), v = j / (size - 1);
         const coordinate = r.axis === 'x' ? u : r.axis === 'sum' ? u + v : v;
-        const wave = r.wave === 'sine' ? Math.sin : Math.cos;
         values[at] = (1 + wave(2 * Math.PI * (frequency * coordinate + phase))) / 2; continue;
       }
       if (r.source === 'noise') { values[at] = smoothNoise((r.axis === 'y' ? 0 : i / (size - 1) * frequency) + phase, (r.axis === 'x' ? 0 : j / (size - 1) * frequency) + phase * 0.73, seed); continue; }
+      const n = domain[r.axis === 'x' ? i : r.axis === 'sum' ? i + j : j];
       let value = 0n;
       if (r.source === 'binomial') {
         if (r.axis === 'y') {
@@ -84,7 +88,7 @@ async function sourceField(r: SourceRelation, size: number, seed: number, time: 
     const denominator = (r.source === 'binomial' || r.source === 'integer') && r.mode === 'residue' ? p - 1n : max;
     for (let i = 0; i < values.length; i++) values[i] = fraction(raw[i], denominator);
   }
-  const result = { values, size }; remember(key, result); return result;
+  const result = { values, size }; if (key) remember(key, result); return result;
 }
 
 export function combineValue(a: number, b: number, operation: SourceRelation['combine'], amount: number) {
@@ -98,13 +102,16 @@ export async function evaluatePipeline(relations: Relation[], size: number, seed
   for (const r of relations) {
     if (!r.enabled) continue;
     await work.checkpoint(`Evaluating ${r.name}`);
-    const animation = Object.keys(r.animations).map(key => [key, animatedParameter(r, key, time)]);
-    prefix += JSON.stringify([r, animation]);
-    const found = cached(prefix);
+    if (prefix) prefix = Object.values(r.animations).some(isAnimated) ? '' : prefix + JSON.stringify(r);
+    const found = prefix && cached(prefix);
     if (r.kind === 'source') {
       const source = await sourceField(r, size, seed, time, work);
-      const first = source.values[0];
-      if (source.values.every(v => v === first)) notices[r.id] = 'Constant in this domain. Try a different Offset, Step, or axis.';
+      let constant = constantFields.get(source);
+      if (constant === undefined) {
+        constant = source.values.every(v => v === source.values[0]);
+        constantFields.set(source, constant);
+      }
+      if (constant) notices[r.id] = 'Constant in this domain. Try a different Offset, Step, or axis.';
       if (found) { field = found; continue; }
       if (!field) field = source;
       else {
@@ -140,7 +147,7 @@ export async function evaluatePipeline(relations: Relation[], size: number, seed
       }
       field = { values, size };
     }
-    remember(prefix, field);
+    if (prefix) remember(prefix, field);
   }
   return { field: field ?? { values: new Float32Array(size * size), size }, notices };
 }

@@ -1,27 +1,32 @@
-import type { RenderRequest, RenderResponse } from '../render.worker';
-import { buildScene, type VectorScene } from './render';
+import type { FrameRequest, RenderRequest, RenderResponse } from '../render.worker';
+import { buildScene, type FrameViewport, type VectorScene } from './render';
 import { svgDocument, rasterizeSVG } from './svg';
 const abort = () => new DOMException('Render cancelled', 'AbortError');
 
 export class Renderer {
   private worker: Worker | null = null;
-  private pending = new Map<number, { request: RenderRequest; resolve: (v: RenderResponse) => void; reject: (e: Error) => void; progress?: (message: string) => void }>();
+  private pending = new Map<number, { request: RenderRequest | FrameRequest; resolve: (v: RenderResponse) => void; reject: (e: Error) => void; progress?: (message: string) => void }>();
   private nextId = 0;
+  private frameProject?: RenderRequest['project'];
   constructor() {
     try {
       this.worker = new Worker(new URL('../render.worker.ts', import.meta.url), { type: 'module' });
       this.worker.onmessage = ({ data }: MessageEvent<RenderResponse>) => {
-        const task = this.pending.get(data.id); if (!task) return;
+        const task = this.pending.get(data.id);
+        if (!task) { data.frame?.bitmap.close(); return; }
         if (data.progress) { task.progress?.(data.progress); return; }
         this.pending.delete(data.id);
         if (data.error) task.reject(new Error(data.error));
         else if (data.cancelled) task.reject(abort());
-        else if (data.fallback) this.fallback(task.request, task.progress, data.scene, data.blob).then(task.resolve, task.reject);
+        else if (data.fallback && task.request.type !== 'frame') this.fallback(task.request, task.progress, data.scene, data.blob).then(task.resolve, task.reject);
         else task.resolve(data);
       };
       this.worker.onerror = event => {
         event.preventDefault(); this.worker?.terminate(); this.worker = null;
-        for (const task of this.pending.values()) this.fallback(task.request, task.progress).then(task.resolve, task.reject);
+        for (const task of this.pending.values()) {
+          if (task.request.type === 'frame') task.resolve({ id: task.request.id });
+          else this.fallback(task.request, task.progress).then(task.resolve, task.reject);
+        }
         this.pending.clear();
       };
     } catch { this.worker = null; }
@@ -30,7 +35,21 @@ export class Renderer {
     this.cancel();
     const full = { ...request, id: ++this.nextId };
     if (!this.worker) return this.fallback(full, progress);
-    return new Promise((resolve, reject) => { this.pending.set(full.id, { request: full, resolve, reject, progress }); this.worker!.postMessage(full); });
+    return this.request(full, progress);
+  }
+  async drawFrame(project: RenderRequest['project'], viewport: FrameViewport, time: number, detail: number) {
+    if (!this.worker) return;
+    const request: FrameRequest = { id: ++this.nextId, type: 'frame', viewport, time, detail };
+    if (this.frameProject !== project) request.project = project;
+    this.frameProject = project;
+    return (await this.request(request)).frame;
+  }
+  private request(request: RenderRequest | FrameRequest, progress?: (message: string) => void): Promise<RenderResponse> {
+    return new Promise((resolve, reject) => {
+      this.pending.set(request.id, { request, resolve, reject, progress });
+      try { this.worker!.postMessage(request); }
+      catch (error) { this.pending.delete(request.id); reject(error); }
+    });
   }
   cancel() {
     ++this.nextId; this.worker?.postMessage({ type: 'cancel', id: this.nextId });

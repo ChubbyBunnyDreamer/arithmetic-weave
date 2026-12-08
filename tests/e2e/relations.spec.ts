@@ -108,11 +108,29 @@ test('a rule changes the pattern over time even when global motion is disabled',
   const p = freshPreset(6); p.motion.rotate = false; p.motion.twist = false;
   await start(page); await page.getByLabel('Open project file').setInputFiles({ name: 'animated.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(p)) });
   await expect(page.getByLabel('Project name')).toHaveValue('Living interference');
-  const path = page.locator('.artwork path').first();
+  const path = page.locator('.artwork [data-layer="interference-a"] path').first();
   await expect(path).toBeAttached(); const before = await path.getAttribute('d');
   await page.getByRole('button', { name: 'Play animation', exact: true }).click();
-  await expect.poll(() => path.getAttribute('d')).not.toBe(before);
+  const canvas = page.locator('.artwork-playback');
+  await expect(canvas).toBeVisible();
+  const sample = () => canvas.evaluate(frame => {
+    const probe = document.createElement('canvas');
+    probe.width = probe.height = 32;
+    const ctx = probe.getContext('2d')!;
+    ctx.drawImage(frame as HTMLCanvasElement, 0, 0, 32, 32);
+    return Array.from(ctx.getImageData(0, 0, 32, 32).data).join(',');
+  });
+  const firstFrame = await sample();
+  await expect.poll(sample).not.toBe(firstFrame);
   await page.getByRole('button', { name: 'Pause animation', exact: true }).click();
+  await expect(path).toBeVisible();
+  await expect.poll(() => path.getAttribute('d')).not.toBe(before);
+  const paused = await path.getAttribute('d');
+  await page.getByRole('button', { name: /Export/ }).click();
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download SVG', exact: true }).click();
+  const exported = (await bytes(await download)).toString().match(/<path d="([^"]+)"/)?.[1];
+  expect(exported === paused, 'The paused vector path should match the SVG exported at that playhead').toBe(true);
 });
 
 test('can cancel an expensive render while keeping the last completed SVG', async ({ page }) => {

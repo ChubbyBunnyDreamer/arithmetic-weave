@@ -37,4 +37,10 @@ export function animatedParameter(r: Relation, key: string, time: number): numbe
   const [min, max] = parameterRange(r, key);
   return Math.max(min, Math.min(max, value + animation.amplitude * Math.sin(2 * Math.PI * (time / animation.period + animation.phase))));
 }
-export function hasRelationAnimation(relations: Relation[]) { return relations.some(r => r.enabled && Object.values(r.animations).some(a => a.enabled)); }
+export function isAnimated(animation: Animation | undefined) {
+  return !!animation?.enabled && animation.amplitude > 0;
+}
+
+export function hasRelationAnimation(relations: Relation[]) {
+  return relations.some(r => r.enabled && Object.values(r.animations).some(animation => animation.enabled));
+}

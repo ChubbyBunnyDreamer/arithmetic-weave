@@ -2,14 +2,26 @@ import { expect, test } from '@playwright/test';
 import { createLayer, createSource } from '../../src/lib/model';
 import { freshPreset } from '../../src/lib/presets';
 
-test('retains continuous cubic vector paths when a preset is enlarged to 400 percent', async ({ page }) => {
+test('pans at 400 percent without changing settled SVG geometry or its viewBox', async ({ page }) => {
   await page.goto('/');
   const path = page.locator('.artwork path[d*="C"]').first();
   await expect(path).toBeAttached(); const original = await path.getAttribute('d');
   for (let i = 0; i < 8; i++) await page.getByRole('button', { name: 'Zoom in', exact: true }).click();
   await expect(page.getByRole('button', { name: '400%', exact: true })).toBeVisible();
+  const svg = page.locator('.artwork'), host = page.locator('.artboard-host');
+  await expect.poll(() => svg.evaluate(el => el.clientWidth / (el as SVGSVGElement).viewBox.baseVal.width)).toBeCloseTo(4);
+  const viewBox = await svg.getAttribute('viewBox');
+  const frame = page.locator('.export-frame-guide');
+  const before = (await frame.boundingBox())!.x;
+  const area = (await host.boundingBox())!, x = area.x + area.width / 2, y = area.y + area.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 65, y, { steps: 8 });
+  await page.mouse.up();
+  await expect.poll(async () => (await frame.boundingBox())!.x - before).toBeCloseTo(65);
+  await expect(svg).toHaveAttribute('viewBox', viewBox!);
   await expect(path).toHaveAttribute('d', original!);
-  await expect(page.locator('.artwork image, .artwork canvas')).toHaveCount(0);
+  await expect(host.locator('image, canvas')).toHaveCount(0);
 });
 
 test('uses the full workspace and shows artwork outside the export guide', async ({ page }) => {
@@ -22,7 +34,7 @@ test('uses the full workspace and shows artwork outside the export guide', async
     return Math.abs(host.width - viewport.width) < 1 && Math.abs(host.height - viewport.height) < 1;
   })).toBe(true);
   await expect.poll(() => svg.evaluate(el => {
-    const host = el.getBoundingClientRect(), frame = el.querySelector('.export-frame-guide')!.getBoundingClientRect();
+    const host = el.getBoundingClientRect(), frame = el.parentElement!.querySelector('.export-frame-guide')!.getBoundingClientRect();
     const center = frame.y + frame.height / 2;
     for (let x = frame.right + 3; x < host.right - 3; x += 4) for (let y = center - 40; y <= center + 40; y += 4) {
       const hit = document.elementFromPoint(x, y);
@@ -32,12 +44,14 @@ test('uses the full workspace and shows artwork outside the export guide', async
   })).toBe(true);
 });
 
-test('zooms the SVG viewBox and recovers layer paging after undo', async ({ page }) => {
+test('restores the SVG camera with Fit artwork and recovers layer paging after undo', async ({ page }) => {
   await page.goto('/'); await expect(page.locator('.artwork path').first()).toBeAttached();
-  const svg = page.locator('.artwork'), initial = await svg.getAttribute('viewBox');
+  const svg = page.locator('.artwork'), frame = page.locator('.export-frame-guide');
+  const initial = await svg.getAttribute('viewBox'), initialWidth = (await frame.boundingBox())!.width;
   await page.getByRole('button', { name: 'Zoom in', exact: true }).click();
-  await expect(svg).not.toHaveAttribute('viewBox', initial!);
+  await expect.poll(async () => (await frame.boundingBox())!.width / initialWidth).toBeCloseTo(1.2);
   await page.getByRole('button', { name: 'Fit artwork', exact: true }).click();
+  await expect.poll(async () => (await frame.boundingBox())!.width / initialWidth).toBeCloseTo(1);
   await expect(svg).toHaveAttribute('viewBox', initial!);
   const p = freshPreset(); p.layers = Array.from({ length: 20 }, (_, i) => ({ ...createLayer(`layer-${i}`), detail: 32, visible: i === 0 }));
   await page.getByLabel('Open project file').setInputFiles({ name: 'layers.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(p)) });
@@ -90,7 +104,7 @@ test('rotation-only playback moves the artwork without requesting new geometry e
   await page.addInitScript(() => {
     const post = Worker.prototype.postMessage;
     Worker.prototype.postMessage = function (message, ...args: any[]) {
-      if (message?.type === 'preview') document.documentElement.dataset.previews =
+      if (message?.type === 'preview' || message?.type === 'frame') document.documentElement.dataset.previews =
         String(Number(document.documentElement.dataset.previews || 0) + 1);
       return Reflect.apply(post, this, [message, ...args]);
     };
@@ -115,4 +129,80 @@ test('rotation-only playback moves the artwork without requesting new geometry e
   const paused = await group.getAttribute('transform');
   await page.waitForTimeout(150);
   await expect(group).toHaveAttribute('transform', paused!);
+
+  for (let i = 0; i < 8; i++) await page.getByRole('button', { name: 'Zoom in', exact: true }).click();
+  await expect(page.getByRole('button', { name: '400%', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Play animation', exact: true }).click();
+  const canvas = page.locator('.artwork-playback');
+  await expect(canvas).toBeVisible();
+  await page.getByRole('button', { name: 'Pause animation', exact: true }).click();
+  await expect(canvas).toBeHidden();
+  await expect(group.locator('path').first()).toBeVisible();
+});
+
+test('discards superseded worker frames on zoom and pause, then restores full SVG detail', async ({ page }) => {
+  await page.addInitScript(() => {
+    const NativeWorker = window.Worker;
+    window.Worker = class extends NativeWorker {
+      constructor(...args: ConstructorParameters<typeof Worker>) {
+        super(...args);
+        this.addEventListener('message', event => {
+          const root = document.documentElement, bitmap: ImageBitmap | undefined = event.data.frame?.bitmap;
+          if (root.dataset.holdFrame !== 'yes' || !bitmap) return;
+          event.stopImmediatePropagation();
+          root.dataset.holdFrame = 'held';
+          root.addEventListener('release-frame', () => {
+            this.dispatchEvent(new MessageEvent('message', { data: event.data }));
+            root.dataset.lateBitmapClosed = String(bitmap.width === 0);
+          }, { once: true });
+        });
+      }
+    };
+  });
+  await page.goto('/');
+  const paths = page.locator('.artwork path');
+  await expect(paths.first()).toBeVisible();
+  const curveCount = () => paths.evaluateAll(nodes => nodes.reduce((sum, node) =>
+    sum + (node.getAttribute('d')?.match(/C/g)?.length ?? 0), 0));
+  const fullCurves = await curveCount();
+  const canvas = page.locator('.artwork-playback');
+  await page.getByRole('button', { name: 'Play animation', exact: true }).click();
+  await expect(canvas).toBeVisible();
+  await expect(paths.first()).toBeHidden();
+  const root = page.locator('html');
+  const hold = async () => {
+    await root.evaluate(el => { delete el.dataset.lateBitmapClosed; el.dataset.holdFrame = 'yes'; });
+    await expect(root).toHaveAttribute('data-hold-frame', 'held');
+  };
+  const release = async () => {
+    await root.dispatchEvent('release-frame');
+    await expect(root).toHaveAttribute('data-late-bitmap-closed', 'true');
+  };
+  await hold();
+  await page.getByRole('button', { name: 'Zoom in', exact: true }).click();
+  await expect(page.getByRole('button', { name: '120%', exact: true })).toBeVisible();
+  await release();
+  await expect(canvas).toBeVisible();
+  await hold();
+  await page.getByRole('button', { name: 'Pause animation', exact: true }).click();
+  await expect(canvas).toBeHidden();
+  await expect(paths.first()).toBeVisible();
+  expect(await curveCount()).toBe(fullCurves);
+  await release();
+  await expect(canvas).toBeHidden();
+});
+
+test('animates the SVG preview if the worker has no canvas support', async ({ page }) => {
+  await page.route(/\/src\/render\.worker\.ts\?.*worker_file/, async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, body: `globalThis.OffscreenCanvas = undefined;\n${await response.text()}` });
+  });
+  await page.goto('/');
+  const path = page.locator('.artwork path').first();
+  await expect(path).toBeVisible();
+  await page.getByRole('button', { name: 'Play animation', exact: true }).click();
+  const initial = await path.getAttribute('d');
+  await expect(path).not.toHaveAttribute('d', initial!);
+  await expect(path).toBeVisible();
+  await expect(page.locator('.artwork-playback')).toBeHidden();
 });
