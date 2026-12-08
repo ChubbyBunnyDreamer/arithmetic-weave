@@ -1,6 +1,5 @@
 # User manual
 
-1. Choose a preset below the canvas. On a phone, tap **Open controls** to edit it.
-2. Select a layer and change its colors or shape. Open **Relations** to change how the pattern is made. Use **Undo** to reverse an edit.
-3. Choose **Save project** to download an editable copy. Use **Open** to pick up where you left off.
-4. Choose **Export** and select **PNG** for a regular image or **SVG** for artwork that stays sharp when resized.
+Choose a preset below the canvas, then select a layer and adjust its settings in the controls (tap **Open controls** on a phone). Use **Save project** to download your work, **Open** to reopen it, or **Export** to download the artwork as SVG or PNG.
+
+[How the math works](MATHEMATICS.md)
