@@ -2,7 +2,7 @@ import { pointNoise } from './math';
 import { evaluatePipeline, immediate, type ScalarField, type Work } from './pipeline';
 import { dimensions, type Layer, type Project } from './model';
 import { cubicHandles, stitchContours, type Point, type Segment } from './curves';
-import { hasRelationAnimation } from './relations';
+import { hasAutomaton, hasRelationAnimation } from './relations';
 
 export type Paint = { d: string; color: string; stroke: boolean; width: number };
 export type SceneLayer = { id: string; name: string; rotation: number; scale: number; opacity: number; blend: Layer['blend']; paths: Paint[] };
@@ -13,15 +13,74 @@ type Drawing<P extends GeometryPath> = {
   paint: (path: P, color: string, width: number) => void;
 };
 
+const asciiZero = '0'.charCodeAt(0), asciiMinus = '-'.charCodeAt(0);
+const asciiPoint = '.'.charCodeAt(0), asciiSpace = ' '.charCodeAt(0);
+const coordinateDigits = new Uint8Array(3000);
+for (let value = 0; value < 1000; value++) {
+  coordinateDigits[value * 3] = asciiZero + Math.floor(value / 100);
+  coordinateDigits[value * 3 + 1] = asciiZero + Math.floor(value / 10) % 10;
+  coordinateDigits[value * 3 + 2] = asciiZero + value % 10;
+}
+const pathDecoder = new TextDecoder();
+
 class VectorPath implements GeometryPath {
-  private commands: string[] = [];
-  moveTo(x: number, y: number) { this.commands.push(`M${x.toFixed(6)} ${y.toFixed(6)}`); }
-  lineTo(x: number, y: number) { this.commands.push(`L${x.toFixed(6)} ${y.toFixed(6)}`); }
-  bezierCurveTo(ax: number, ay: number, bx: number, by: number, x: number, y: number) {
-    this.commands.push(`C${ax.toFixed(6)} ${ay.toFixed(6)} ${bx.toFixed(6)} ${by.toFixed(6)} ${x.toFixed(6)} ${y.toFixed(6)}`);
+  private readonly buffer = new Uint8Array(4096);
+  private readonly chunks: string[] = [];
+  private used = 0;
+
+  private flush() {
+    if (this.used) this.chunks.push(pathDecoder.decode(this.buffer.subarray(0, this.used)));
+    this.used = 0;
   }
-  closePath() { this.commands.push('Z'); }
-  toString() { return this.commands.join(''); }
+
+  private command(letter: string) {
+    // Even six native-formatted coordinates fit after reserving this space.
+    if (this.buffer.length - this.used < 192) this.flush();
+    this.buffer[this.used++] = letter.charCodeAt(0);
+  }
+
+  private coordinate(value: number) {
+    const scaled = Math.abs(value) * 1_000_000;
+    // Keep native rounding near ties, where scaling can hide which side the
+    // source double falls on. Normalized coordinates elsewhere round directly.
+    if (!(scaled < 10_000_000) || Math.abs(scaled - Math.floor(scaled) - 0.5) < 1e-8) {
+      const decimal = value.toFixed(6);
+      for (let i = 0; i < decimal.length; i++) this.buffer[this.used++] = decimal.charCodeAt(i);
+      return;
+    }
+    const rounded = Math.round(scaled);
+    const whole = Math.floor(rounded / 1_000_000), fraction = rounded - whole * 1_000_000;
+    if (value < 0) this.buffer[this.used++] = asciiMinus;
+    if (whole >= 10) this.buffer[this.used++] = asciiZero + 1;
+    this.buffer[this.used++] = asciiZero + whole % 10;
+    this.buffer[this.used++] = asciiPoint;
+    const thousands = Math.floor(fraction / 1000) * 3, units = (fraction % 1000) * 3;
+    this.buffer[this.used++] = coordinateDigits[thousands];
+    this.buffer[this.used++] = coordinateDigits[thousands + 1];
+    this.buffer[this.used++] = coordinateDigits[thousands + 2];
+    this.buffer[this.used++] = coordinateDigits[units];
+    this.buffer[this.used++] = coordinateDigits[units + 1];
+    this.buffer[this.used++] = coordinateDigits[units + 2];
+  }
+
+  private point(x: number, y: number) {
+    this.coordinate(x);
+    this.buffer[this.used++] = asciiSpace;
+    this.coordinate(y);
+  }
+
+  moveTo(x: number, y: number) { this.command('M'); this.point(x, y); }
+  lineTo(x: number, y: number) { this.command('L'); this.point(x, y); }
+  bezierCurveTo(ax: number, ay: number, bx: number, by: number, x: number, y: number) {
+    this.command('C');
+    this.point(ax, ay);
+    this.buffer[this.used++] = asciiSpace;
+    this.point(bx, by);
+    this.buffer[this.used++] = asciiSpace;
+    this.point(x, y);
+  }
+  closePath() { this.command('Z'); }
+  toString() { this.flush(); return this.chunks.join(''); }
 }
 export type RenderOptions = { time?: number; quality?: number; transparent?: boolean };
 const TAU = Math.PI * 2;
@@ -47,13 +106,14 @@ function valueAt(field: ScalarField, u: number, v: number, layer: Layer) {
   // Repeat a sector of the arithmetic field around a rosette. Mirroring closes its seams.
   if (layer.projection === 'rosette') u = (u * layer.symmetry) % 1;
   if (layer.mirror) u = 1 - Math.abs(2 * u - 1);
-  const i = Math.min(field.size - 1, Math.max(0, Math.floor(u * (field.size - 1))));
-  const j = Math.min(field.size - 1, Math.max(0, Math.floor(v * (field.size - 1))));
+  const steps = field.discrete ? field.size : field.size - 1;
+  const i = Math.min(field.size - 1, Math.max(0, Math.floor(u * steps)));
+  const j = Math.min(field.size - 1, Math.max(0, Math.floor(v * steps)));
   return Math.pow(field.values[j * field.size + i], 1 / layer.contrast);
 }
 
 function projectPoint(u: number, v: number, value: number, l: Layer, seed: number, twist: number): Point {
-  const noise = pointNoise(Math.round(u * l.detail), Math.round(v * l.detail), seed) * l.jitter / l.detail;
+  const noise = l.jitter ? pointNoise(Math.round(u * l.detail), Math.round(v * l.detail), seed) * l.jitter / l.detail : 0;
   const relief = (value - 0.5) * (l.warp * 0.012 + l.displacement);
   if (l.projection === 'plane') {
     const x = (u - 0.5) * 1.43;
@@ -154,10 +214,23 @@ async function drawMosaic<P extends GeometryPath>(ctx: Drawing<P>, l: Layer, fie
 type Contour = { threshold: number; chains: Point[][] };
 type ContourCache = WeakMap<Layer, { field: ScalarField; count: number; contours: Contour[] }>;
 const contourCache: ContourCache = new WeakMap();
+const contourEdges = Array.from({ length: 16 }, (_, mask) => [0, 1, 2, 3].filter(edge =>
+  Boolean(mask & (1 << edge)) !== Boolean(mask & (1 << ((edge + 1) % 4)))));
+const alternateSaddleEdges = [1, 2, 3, 0];
+
+function contourCrossing(edge: number, u: number, v: number, right: number, bottom: number, a: number, b: number, c: number, d: number, threshold: number): Point {
+  switch (edge) {
+    case 0: return [u + (right - u) * ((threshold - a) / (b - a)), v];
+    case 1: return [right, v + (bottom - v) * ((threshold - b) / (c - b))];
+    case 2: return [right + (u - right) * ((threshold - c) / (d - c)), bottom];
+    default: return [u, bottom + (v - bottom) * ((threshold - d) / (a - d))];
+  }
+}
 
 async function traceContours(l: Layer, field: ScalarField, count: number, work: Work): Promise<Contour[]> {
   const values = new Float32Array((count + 1) ** 2);
-  for (let j = 0; j <= count; j++) for (let i = 0; i <= count; i++) values[j * (count + 1) + i] = valueAt(field, i / count, j / count, l);
+  const spacing = 1 / count, side = count + 1;
+  for (let j = 0; j <= count; j++) for (let i = 0; i <= count; i++) values[j * side + i] = valueAt(field, i / count, j / count, l);
   const contours: Contour[] = [];
   for (let level = 0; level < l.contours; level++) {
     const threshold = l.threshold + (1 - l.threshold) * (level + 0.5) / l.contours;
@@ -165,21 +238,21 @@ async function traceContours(l: Layer, field: ScalarField, count: number, work: 
     // Marching squares with interpolated crossings and center-based saddle resolution.
     for (let j = 0; j < count; j++) {
       if (j % 8 === 0) await work.checkpoint();
+      const v = j / count, bottom = v + spacing;
       for (let i = 0; i < count; i++) {
-        const k = j * (count + 1) + i;
-        const a = values[k], b = values[k + 1], c = values[k + count + 2], d = values[k + count + 1];
-        if ((a >= threshold) === (b >= threshold) && (a >= threshold) === (c >= threshold) && (a >= threshold) === (d >= threshold)) continue;
-        const u = i / count, v = j / count, spacing = 1 / count;
-        const corners: Point[] = [[u, v], [u + spacing, v], [u + spacing, v + spacing], [u, v + spacing]];
-        const f = [a, b, c, d], crossings: Point[] = [];
-        for (let edge = 0; edge < 4; edge++) {
-          const next = (edge + 1) % 4;
-          if ((f[edge] >= threshold) === (f[next] >= threshold)) continue;
-          const t = (threshold - f[edge]) / (f[next] - f[edge]);
-          crossings.push([corners[edge][0] + (corners[next][0] - corners[edge][0]) * t, corners[edge][1] + (corners[next][1] - corners[edge][1]) * t]);
+        const k = j * side + i;
+        const a = values[k], b = values[k + 1], c = values[k + side + 1], d = values[k + side];
+        const mask = Number(a >= threshold) | (Number(b >= threshold) << 1) | (Number(c >= threshold) << 2) | (Number(d >= threshold) << 3);
+        if (mask === 0 || mask === 15) continue;
+        const u = i / count, right = u + spacing;
+        let edges = contourEdges[mask];
+        if (edges.length === 4 && ((a + b + c + d) / 4 >= threshold) === (a >= threshold)) edges = alternateSaddleEdges;
+        for (let edge = 0; edge < edges.length; edge += 2) {
+          segments.push([
+            contourCrossing(edges[edge], u, v, right, bottom, a, b, c, d, threshold),
+            contourCrossing(edges[edge + 1], u, v, right, bottom, a, b, c, d, threshold),
+          ]);
         }
-        if (crossings.length === 4 && ((f.reduce((a, b) => a + b, 0) / 4 >= threshold) === (f[0] >= threshold))) crossings.push(crossings.shift()!);
-        for (let c = 0; c + 1 < crossings.length; c += 2) segments.push([crossings[c], crossings[c + 1]]);
       }
     }
     contours.push({ threshold, chains: await stitchContours(segments, () => work.checkpoint()) });
@@ -198,7 +271,8 @@ async function drawContours<P extends GeometryPath>(ctx: Drawing<P>, l: Layer, f
     for (const [index, chain] of chains.entries()) {
       if (index % 128 === 0) await work.checkpoint();
       const points = chain.map(([u, v]) => projectPoint(u, v, threshold, l, seed, twist));
-      const closed = Math.hypot(chain[0][0] - chain.at(-1)![0], chain[0][1] - chain.at(-1)![1]) < 1e-8;
+      const first = chain[0], last = chain.at(-1)!;
+      const closed = first === last || Math.hypot(first[0] - last[0], first[1] - last[1]) < 1e-8;
       if (closed) points[points.length - 1] = points[0];
       path.moveTo(...points[0]);
       for (let i = 0; i + 1 < points.length; i++) smoothSegment(path, points, i, closed);
@@ -281,7 +355,9 @@ export async function drawFrame(
     const savedField = staticFields.get(layer);
     const result = savedField?.seed === project.seed ? savedField.result
       : await evaluatePipeline(layer.relations, layer.detail, project.seed, time, work);
-    if (!savedField && !hasRelationAnimation(layer.relations)) staticFields.set(layer, { seed: project.seed, result });
+    if (!savedField && !hasAutomaton(layer.relations) && !hasRelationAnimation(layer.relations)) {
+      staticFields.set(layer, { seed: project.seed, result });
+    }
     const { field, notices: layerNotices } = result;
     Object.assign(notices, layerNotices);
     if (!layer.relations.some(relation => relation.kind === 'source' && relation.enabled)) continue;

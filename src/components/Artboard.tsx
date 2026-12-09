@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
 import { Expand, Focus, Minus, Plus } from 'lucide-react';
 import type { Project } from '../lib/model';
-import { hasRelationAnimation } from '../lib/relations';
+import { AUTOMATON_GENERATIONS_PER_SECOND, automatonGeneration, hasAutomaton, hasRelationAnimation, LAST_AUTOMATON_GENERATION } from '../lib/relations';
 import { dimensions } from '../lib/model';
 import { Renderer } from '../lib/worker-client';
 import type { FrameViewport, VectorScene } from '../lib/render';
@@ -20,7 +20,11 @@ function anchoredView(start: View, factor: number, from: Point, to: Point = from
   return { zoom, x: to.x - (from.x - start.x) * ratio, y: to.y - (from.y - start.y) * ratio };
 }
 
-export default function Artboard({ project, playing, editing, clock, onError, onFrame, onNotices }: { project: Project; playing: boolean; editing: boolean; clock: MutableRefObject<number>; onError: (message: string) => void; onFrame: (time: number) => void; onNotices?: (notices: Record<string, string>) => void }) {
+export default function Artboard({ project, playing, editing, clock, onError, onFrame, onAutomatonFrame, onNotices }: {
+  project: Project; playing: boolean; editing: boolean; clock: MutableRefObject<number>;
+  onError: (message: string) => void; onFrame: (time: number) => void;
+  onAutomatonFrame: (time: number, finished: boolean) => void; onNotices?: (notices: Record<string, string>) => void;
+}) {
   const host = useRef<HTMLDivElement>(null), renderer = useRef<Renderer | null>(null);
   const [size, setSize] = useState<[number, number]>([600, 600]);
   const [view, setView] = useState(initialView), [rasterZoom, setRasterZoom] = useState(1);
@@ -37,7 +41,8 @@ export default function Artboard({ project, playing, editing, clock, onError, on
   const rotationGroup = useRef<SVGGElement>(null);
   const cancelPreview = useRef(() => {});
   const drag = useRef<{ id: number; view: View; start: Point } | null>(null);
-  const callbacks = useRef({ onError, onFrame, onNotices }); callbacks.current = { onError, onFrame, onNotices };
+  const callbacks = useRef({ onError, onFrame, onAutomatonFrame, onNotices });
+  callbacks.current = { onError, onFrame, onAutomatonFrame, onNotices };
 
   useEffect(() => {
     const observer = new ResizeObserver(([entry]) => {
@@ -56,26 +61,6 @@ export default function Artboard({ project, playing, editing, clock, onError, on
 
   const [artWidth, artHeight] = dimensions(project.aspect, 1000);
   const speed = project.motion.rotate ? project.motion.speed : 0;
-  useLayoutEffect(() => {
-    // Rotation is common to all layers. Move the SVG group at display cadence
-    // while the worker independently samples any time-dependent geometry.
-    const position = () => rotationGroup.current?.setAttribute('transform',
-      `rotate(${(playing ? clock.current : project.motion.time) * speed} ${artWidth / 2} ${artHeight / 2})`);
-    position();
-    if (!playing) return;
-    let last = performance.now(), notified = last, frame = 0;
-    const tick = (now: number) => {
-      clock.current += Math.max(0, now - last) / 1000;
-      last = now;
-      if (speed && !waitingForRotation.current && (!canvas.current || canvasUnavailable.current)) position();
-      if (now - notified >= 250) { callbacks.current.onFrame(clock.current); notified = now; }
-      frame = requestAnimationFrame(tick);
-    };
-    const resume = () => { last = performance.now(); };
-    document.addEventListener('visibilitychange', resume);
-    frame = requestAnimationFrame(tick);
-    return () => { cancelAnimationFrame(frame); document.removeEventListener('visibilitychange', resume); };
-  }, [playing, speed, clock, artWidth, artHeight, project.motion.time]);
 
   const fit = Math.max(0.001, Math.min((size[0] - 32) / artWidth, (size[1] - 28) / artHeight));
   const frameX = (size[0] - artWidth * fit) / 2, frameY = (size[1] - artHeight * fit) / 2;
@@ -89,7 +74,53 @@ export default function Artboard({ project, playing, editing, clock, onError, on
   const twist = motion.twist && motion.amplitude > 0;
   const participates = useMemo(() => layers.filter(layer => layer.visible && layer.opacity > 0
     && layer.relations.some(relation => relation.kind === 'source' && relation.enabled)), [layers]);
-  const changesWithTime = participates.length > 0 && (twist || participates.some(layer => hasRelationAnimation(layer.relations)));
+  const containsAutomaton = participates.some(layer => hasAutomaton(layer.relations));
+  const continuousMotion = participates.length > 0 && (twist || participates.some(layer => hasRelationAnimation(layer.relations)));
+  const changesWithTime = continuousMotion || containsAutomaton;
+  const discretePlayback = containsAutomaton && !continuousMotion && speed === 0;
+  const discreteStart = useRef<{ time: number; now: number } | null>(null);
+  const readDiscreteClock = useCallback(() => {
+    const start = discreteStart.current;
+    if (start) clock.current = Math.min(LAST_AUTOMATON_GENERATION / AUTOMATON_GENERATIONS_PER_SECOND,
+      start.time + (performance.now() - start.now) / 1000);
+    return clock.current;
+  }, [clock]);
+
+  useLayoutEffect(() => {
+    // Rotation is common to all layers. Move the SVG group at display cadence
+    // while the worker independently samples any time-dependent geometry.
+    const position = () => rotationGroup.current?.setAttribute('transform',
+      `rotate(${(playing ? clock.current : project.motion.time) * speed} ${artWidth / 2} ${artHeight / 2})`);
+    position();
+    if (!playing) return;
+    if (discretePlayback) {
+      const syncVisibility = () => {
+        if (document.hidden) {
+          readDiscreteClock();
+          discreteStart.current = null;
+        } else discreteStart.current = { time: clock.current, now: performance.now() };
+      };
+      syncVisibility();
+      document.addEventListener('visibilitychange', syncVisibility);
+      return () => {
+        discreteStart.current = null;
+        document.removeEventListener('visibilitychange', syncVisibility);
+      };
+    }
+    let last = performance.now(), notified = last, frame = 0;
+    const tick = (now: number) => {
+      clock.current += Math.max(0, now - last) / 1000;
+      last = now;
+      if (speed && !waitingForRotation.current && (!canvas.current || canvasUnavailable.current)) position();
+      if (now - notified >= 250) { callbacks.current.onFrame(clock.current); notified = now; }
+      frame = requestAnimationFrame(tick);
+    };
+    const resume = () => { last = performance.now(); };
+    document.addEventListener('visibilitychange', resume);
+    frame = requestAnimationFrame(tick);
+    return () => { cancelAnimationFrame(frame); document.removeEventListener('visibilitychange', resume); };
+  }, [playing, speed, clock, artWidth, artHeight, project.motion.time, discretePlayback, readDiscreteClock]);
+
   const poseTime = changesWithTime ? motion.time : 0;
   const twistSpeed = twist ? motion.speed : 0;
   const amplitude = twist ? motion.amplitude : 0;
@@ -127,10 +158,20 @@ export default function Artboard({ project, playing, editing, clock, onError, on
       setScene(saved.scene);
       setShowFrame(false);
       setRendering(false);
+      callbacks.current.onNotices?.(saved.scene.notices);
+      if (containsAutomaton) callbacks.current.onAutomatonFrame(poseTime, false);
       return;
     }
     waitingForRotation.current = !!denseRotation;
-    let stopped = false, callback = 0, finished = false;
+    let stopped = false, callback = 0, wake = 0, finished = false;
+    let lastAutomatonFrame: number | undefined;
+    const publishAutomatonFrame = (time: number) => {
+      if (!containsAutomaton) return;
+      lastAutomatonFrame = time;
+      const finalFrame = rasterPlayback && discretePlayback && automatonGeneration(time) === LAST_AUTOMATON_GENERATION;
+      if (rasterPlayback && discretePlayback) callbacks.current.onFrame(time);
+      callbacks.current.onAutomatonFrame(time, finalFrame);
+    };
     const timer = rasterPlayback ? undefined : window.setTimeout(() => { if (!finished && !stopped) setRendering(true); }, 250);
     const renderVector = async (time: number, quality: number) => {
       const result = await engine.render({ type: 'preview', project: recipe, width: artWidth, height: artHeight, time, quality },
@@ -143,15 +184,17 @@ export default function Artboard({ project, playing, editing, clock, onError, on
       setScene(result.scene);
       setShowFrame(false);
       callbacks.current.onNotices?.(result.scene.notices);
+      publishAutomatonFrame(time);
       finished = true; setRendering(false);
     };
 
     let playbackDetail = 0, resolution = 1, cheapFrames = 0, slowFrames = 0;
     let previouslyEmpty: boolean | undefined;
-    const maxDetail = Math.min(64, participates.reduce((max, layer) => Math.max(max, layer.detail), 16));
+    const maxDetail = Math.min(discretePlayback ? 128 : 64, participates.reduce((max, layer) => Math.max(max, layer.detail), 16));
     const minDetail = Math.min(maxDetail, participates.length <= 3 ? 16 : 10);
     if (frameViewport) {
-      const startDetail = participates.some(layer => layer.style === 'contours' && layer.contours >= 8) ? 20 : 26;
+      const startDetail = discretePlayback ? Math.min(96, maxDetail)
+        : participates.some(layer => layer.style === 'contours' && layer.contours >= 8) ? 20 : 26;
       const initialDetail = Math.max(minDetail, Math.round(startDetail / Math.sqrt(Math.max(1, participates.length / 2))));
       const previous = frameBudget.current?.recipe === frameRecipe ? frameBudget.current : null;
       playbackDetail = Math.min(maxDetail, previous?.detail ?? initialDetail);
@@ -163,7 +206,8 @@ export default function Artboard({ project, playing, editing, clock, onError, on
       try {
         if (!frameViewport) { await renderVector(poseTime, denseRotation ? rotationQuality : sceneQuality); return; }
         if (document.hidden) return;
-        const time = clock.current;
+        const time = discretePlayback ? automatonGeneration(readDiscreteClock()) / AUTOMATON_GENERATIONS_PER_SECOND : clock.current;
+        if (discretePlayback && time === lastAutomatonFrame) return;
         if (!canvasUnavailable.current) {
           const start = performance.now();
           const density = Math.min(window.devicePixelRatio || 1, 960 / Math.max(frameViewport.width, frameViewport.height)) * resolution;
@@ -189,9 +233,10 @@ export default function Artboard({ project, playing, editing, clock, onError, on
               if (previouslyEmpty !== frame.empty) setFrameEmpty(frame.empty);
               previouslyEmpty = frame.empty;
               callbacks.current.onNotices?.(frame.notices);
+              publishAutomatonFrame(time);
               const cost = performance.now() - start;
-              slowFrames = cost > 14 ? slowFrames + 1 : 0;
-              cheapFrames = cost < 9 ? cheapFrames + 1 : 0;
+              slowFrames = cost > (discretePlayback ? 140 : 14) ? slowFrames + 1 : 0;
+              cheapFrames = cost < (discretePlayback ? 75 : 9) ? cheapFrames + 1 : 0;
               if (slowFrames >= 3) {
                 if (playbackDetail > minDetail) playbackDetail = Math.max(minDetail, Math.floor(playbackDetail * 0.82));
                 else resolution = Math.max(0.45, resolution * 0.8);
@@ -220,14 +265,34 @@ export default function Artboard({ project, playing, editing, clock, onError, on
       stopped = true;
       waitingForRotation.current = false;
       clearTimeout(timer);
+      clearTimeout(wake);
       cancelAnimationFrame(callback);
       document.removeEventListener('visibilitychange', resume);
       engine?.cancel();
     }
     function resume() {
-      if (document.hidden) { cancelAnimationFrame(callback); return; }
+      if (document.hidden) {
+        clearTimeout(wake);
+        cancelAnimationFrame(callback);
+        return;
+      }
       // An in-flight frame will schedule its successor when it completes.
-      if (!drawing) callback = requestAnimationFrame(run);
+      if (!drawing) schedule();
+    }
+    function schedule() {
+      if (!discretePlayback) {
+        callback = requestAnimationFrame(run);
+        return;
+      }
+      const time = readDiscreteClock();
+      const generation = automatonGeneration(time);
+      const displayedTime = generation / AUTOMATON_GENERATIONS_PER_SECOND;
+      if (lastAutomatonFrame !== displayedTime) {
+        callback = requestAnimationFrame(run);
+      } else if (generation < LAST_AUTOMATON_GENERATION) {
+        const nextTime = (generation + 1) / AUTOMATON_GENERATIONS_PER_SECOND;
+        wake = window.setTimeout(run, Math.max(1, Math.ceil((nextTime - time) * 1000)));
+      }
     }
     let drawing = false;
     const run = async () => {
@@ -236,7 +301,7 @@ export default function Artboard({ project, playing, editing, clock, onError, on
       try { await draw(); } finally {
         drawing = false;
         if (!stopped && rasterPlayback && (!rotating || !canvasUnavailable.current) && !document.hidden) {
-          callback = requestAnimationFrame(run);
+          schedule();
         }
       }
     };
@@ -244,7 +309,7 @@ export default function Artboard({ project, playing, editing, clock, onError, on
     if (rasterPlayback || denseRotation) void run();
     else callback = requestAnimationFrame(run);
     return stop;
-  }, [recipe, frameRecipe, poseTime, sceneQuality, rotating, rotationQuality, rasterPlayback, frameViewport, participates, artWidth, artHeight, clock]);
+  }, [recipe, frameRecipe, poseTime, sceneQuality, rotating, rotationQuality, rasterPlayback, frameViewport, participates, containsAutomaton, discretePlayback, artWidth, artHeight, clock, readDiscreteClock]);
 
   const moveView = useCallback((next: View) => {
     const previous = pendingView.current;
@@ -361,7 +426,9 @@ export default function Artboard({ project, playing, editing, clock, onError, on
         </g>
       </svg>
       {rendering && <div className="render-status" role="status"><span>{progress}</span><button className="button secondary" onClick={() => { cancelPreview.current(); setRendering(false); }}>Cancel render</button></div>}
-      {!rendering && (showFrame ? frameEmpty : scene?.empty) && <span className="empty-artwork">Add an enabled source to start weaving.</span>}
+      {!rendering && (showFrame ? frameEmpty : scene?.empty) && <span className="empty-artwork">{containsAutomaton
+        ? 'No marks at this generation. Try another generation or lower the cutout threshold.'
+        : 'Add an enabled source to start weaving.'}</span>}
     </div>
     <div className="canvas-tools"><IconButton label="Zoom out" onClick={() => zoom(1 / 1.2)}><Minus size={15} /></IconButton><button className="zoom-value" onClick={reset} title="Reset view">{Math.round(view.zoom * 100)}%</button><IconButton label="Zoom in" onClick={() => zoom(1.2)}><Plus size={15} /></IconButton><span className="tool-divider" /><IconButton label="Fit artwork" onClick={reset}><Focus size={17} /></IconButton><IconButton label="Toggle fullscreen" onClick={() => { if (document.fullscreenElement) void document.exitFullscreen().catch(() => onError('Fullscreen is unavailable.')); else void host.current?.parentElement?.requestFullscreen?.().catch(() => onError('Fullscreen is unavailable in this browser.')); }}><Expand size={16} /></IconButton></div>
   </div>;

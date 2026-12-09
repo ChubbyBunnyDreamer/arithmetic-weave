@@ -18,4 +18,4 @@ Open the URL printed by the preview command.
 
 If you have the prebuilt submission ZIP, extract it, run `python3 -m http.server 8000 --bind 127.0.0.1 --directory dist` from the extracted folder, and open <http://127.0.0.1:8000/>.
 
-[User manual](docs/MANUAL.md) · [How the math works](docs/MATHEMATICS.md) · [Example artworks](examples/)
+[Studio tutorial](docs/MANUAL.md) · [Mathematical and rendering techniques](docs/MATHEMATICS.md) · [Example artworks](examples/)

@@ -14,6 +14,40 @@ Lucas's theorem lets the app find a binomial remainder from the base-$p$ digits 
 
 The factorial source applies the same factor count to $n!$. Integer sources use factor counts or remainders, and the digit-sum source adds the digits of a number in base $p$.
 
+Prime values are stored as decimal strings and parsed as exact integers. The picker uses small-prime divisibility checks and a deterministic set of Miller–Rabin witnesses for the unsigned 64-bit range. It searches for primes in cancellable batches so the controls can stay responsive.
+
+## Evolving a prime lattice
+
+A cellular automaton starts with a square grid of zeros and ones. The project seed and starting density determine which cells begin at one. Every generation updates the entire grid simultaneously, with each edge connected to the opposite edge.
+
+**Neighbor sum** adds the center cell and its four side neighbors. **Pascal weights** uses this stencil.
+
+$$
+\begin{pmatrix}
+1 & 2 & 1 \\
+2 & 4 & 2 \\
+1 & 2 & 1
+\end{pmatrix}
+$$
+
+Each entry is the product of its row and column weights from the Pascal row $(1,2,1)$. Applying either stencil repeatedly adds contributions along paths from the starting cells. The automaton takes the sum modulo the chosen prime after each step, so different primes keep different remainders from the same weighted paths. The arithmetic uses exact integers, and the drawing scales the residues by the largest residue in that generation.
+
+Try **Pascal Mosaic** or **Crosswind Contours**. Change the prime or rule in Relations and keep the seed to compare the same starting grid. In Motion, play or choose a generation from 0 to 63. The SVG export keeps the recipe and generation, and PNG gives you a still image.
+
+### Seeking a generation
+
+Let $T$ be one stencil update. A stencil is a weighted sum of grid shifts that commute with each other. Modulo a prime $p$, the mixed terms in the expansion of $T^p$ vanish, so applying $T$ a total of $p$ times is equivalent to one update whose offsets are multiplied by $p$. Expressing a generation gap in base $p$ lets the studio combine these wider updates for larger jumps.
+
+The renderer keeps a bounded cache of intermediate grids for nearby seeks. When the full weighted sum fits in a safe JavaScript integer, Pascal weights split into a horizontal pass and a vertical pass. For large primes, each residue uses two 32-bit words. Their weighted sums fit exactly in JavaScript numbers, and word-level corrections turn an estimated quotient into the exact remainder. Drawing converts those residues to floating-point color and displacement values.
+
 ## Drawing the pattern
 
-The app scales the grid values to drive color and displacement. It draws the result as curved threads, mosaic tiles, or contour lines along equal values. Choose a plane, rosette, or spiral to change how the grid is laid out.
+The app scales the grid values to drive color and displacement. Relations combine fields in order or resample the result to repeat, twist, or shift it. A plane, rosette, or spiral projects that result into the composition.
+
+- **Threads** join samples with interpolating cubic curves. The curve handles follow adjacent samples and are limited to keep short spans from looping.
+- **Mosaic** samples each tile and uses its value to choose a color. A cutout threshold can hide tiles below a chosen value.
+- **Contours** use marching squares. At each level, the renderer finds edge crossings by interpolation, resolves ambiguous saddles using the cell’s average, joins adjacent segments into chains, and smooths each chain into a vector path.
+
+The app computes previews in a web worker and reuses cached fields and geometry when possible. Lattice-only playback requests work at generation boundaries. Animated previews can reduce drawing detail while keeping the lattice calculation at its chosen size. Paused and exported frames use the full drawing settings, and SVG keeps the vectors and recipe together.
+
+[Return to the studio tutorial](MANUAL.md)

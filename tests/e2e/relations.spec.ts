@@ -217,6 +217,126 @@ test('a rule changes the pattern over time even when global motion is disabled',
   expect(exported === paused, 'The paused vector path should match the SVG exported at that playhead').toBe(true);
 });
 
+test('edits an automaton, holds the final generation, and restarts or reseeds the grid', async ({ page }) => {
+  await start(page);
+  await page.getByRole('button', { name: 'Load Pascal Mosaic preset', exact: true }).click();
+  const path = page.locator('.artwork [data-layer="pascal-mosaic-a"] path').first();
+  await expect(path).toBeAttached();
+  const presetPath = await path.getAttribute('d');
+  await controls(page);
+  await expect(page.getByLabel('Source type')).toHaveValue('automaton');
+  await expect(page.getByLabel('Rule', { exact: true })).toHaveValue('pascal');
+  const prime = page.getByLabel('Prime value', { exact: true });
+  await prime.fill('7');
+  await prime.press('Enter');
+  await expect.poll(() => path.getAttribute('d')).not.toBe(presetPath);
+
+  await page.getByRole('button', { name: 'Motion', exact: true }).click();
+  const generation = page.getByRole('slider', { name: 'Generation', exact: true });
+  const generationEntry = page.getByLabel('Generation value', { exact: true });
+  await expect(generation).toHaveValue('3');
+  await generationEntry.fill('62');
+  await generationEntry.press('Enter');
+  await expect(generation).toHaveValue('62');
+  const motion = page.locator('.motion-buttons');
+  await motion.getByRole('button', { name: 'Play animation', exact: true }).click();
+  await expect(generation).toHaveValue('63');
+  await expect(motion.getByRole('button', { name: 'Play animation', exact: true })).toBeVisible();
+  await expect(path).toBeVisible();
+  const finalPath = await path.getAttribute('d');
+
+  await motion.getByRole('button', { name: 'Restart animation', exact: true }).click();
+  await expect(generation).toHaveValue('0');
+  await expect.poll(() => path.getAttribute('d')).not.toBe(finalPath);
+  await generationEntry.fill('11');
+  await generationEntry.press('Enter');
+  await page.getByRole('button', { name: 'Design', exact: true }).click();
+  await page.getByText('Composition', { exact: true }).click();
+  const seed = page.getByLabel('Random seed', { exact: true });
+  await seed.fill('42');
+  await seed.press('Enter');
+  await page.getByRole('button', { name: 'Motion', exact: true }).click();
+  await expect(generation).toHaveValue('0');
+
+  await page.getByRole('checkbox', { name: /^Rotation/ }).check();
+  await generationEntry.fill('62');
+  await generationEntry.press('Enter');
+  await motion.getByRole('button', { name: 'Play animation', exact: true }).click();
+  await expect(generation).toHaveValue('63');
+  await expect(motion.getByRole('button', { name: 'Pause', exact: true })).toBeVisible();
+  await motion.getByRole('button', { name: 'Pause', exact: true }).click();
+  await expect(generation).toHaveValue('63');
+
+  await page.getByRole('button', { name: 'Design', exact: true }).click();
+  await prime.fill('2');
+  await prime.press('Enter');
+  await page.getByLabel('Lattice size', { exact: true }).selectOption('32');
+  await page.getByRole('button', { name: 'Motion', exact: true }).click();
+  await generationEntry.fill('16');
+  await generationEntry.press('Enter');
+  await expect(page.getByText('No marks at this generation.', { exact: false })).toBeVisible();
+  await page.getByRole('button', { name: 'Design', exact: true }).click();
+  await expect(page.getByText('This generation is uniform.', { exact: false })).toBeVisible();
+});
+
+test('captures the presented automaton generation in SVG, PNG, and the project file', async ({ page }) => {
+  await start(page);
+  await page.getByRole('button', { name: 'Load Crosswind Contours preset', exact: true }).click();
+  const path = page.locator('.artwork [data-layer="crosswind-a"] path').first();
+  await expect(path).toBeAttached();
+  const presetPath = await path.getAttribute('d');
+  await controls(page);
+  await expect(page.getByLabel('Rule', { exact: true })).toHaveValue('neighbor-sum');
+  await expect(page.getByLabel('Lattice size', { exact: true })).toHaveValue('96');
+  await page.getByRole('button', { name: 'Motion', exact: true }).click();
+  const generation = page.getByRole('slider', { name: 'Generation', exact: true });
+  await expect(generation).toHaveValue('16');
+  const motion = page.locator('.motion-buttons');
+  await motion.getByRole('button', { name: 'Play animation', exact: true }).click();
+  await expect.poll(async () => Number(await generation.inputValue())).toBeGreaterThan(16);
+  await motion.getByRole('button', { name: 'Pause', exact: true }).click();
+  const capturedGeneration = Number(await generation.inputValue());
+  expect(capturedGeneration).toBeGreaterThan(16);
+  await expect(path).toBeVisible();
+  await expect.poll(() => path.getAttribute('d')).not.toBe(presetPath);
+  const pausedPath = await path.getAttribute('d');
+  await controls(page, false);
+
+  await page.getByRole('button', { name: /Export/ }).click();
+  const svgDownload = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download SVG', exact: true }).click();
+  const svg = await bytes(await svgDownload);
+  expect(svg.toString().match(/<path d="([^"]+)"/)?.[1]).toBe(pausedPath);
+  const svgRecipe = await page.evaluate(text => new DOMParser().parseFromString(text, 'image/svg+xml')
+    .querySelector('#arithmetic-weave-project')!.textContent!, svg.toString());
+  expect(Math.floor(JSON.parse(svgRecipe).motion.time * 4)).toBe(capturedGeneration);
+
+  const jsonDownload = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Save project', exact: true }).click();
+  const json = await bytes(await jsonDownload);
+  expect(JSON.parse(json.toString())).toEqual(JSON.parse(svgRecipe));
+
+  await page.getByRole('button', { name: /Export/ }).click();
+  await page.getByLabel('Export format').selectOption('export');
+  await page.getByLabel('Resolution', { exact: false }).selectOption('1024');
+  const pngDownload = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download PNG', exact: true }).click();
+  const png = await bytes(await pngDownload);
+  expect(png.toString('hex', 0, 8)).toBe('89504e470d0a1a0a');
+  expect(png.readUInt32BE(16)).toBe(1024);
+
+  for (const [name, buffer] of [['paused.weave.json', json], ['paused.svg', svg]] as const) {
+    await page.getByRole('button', { name: 'Load Pascal Mosaic preset', exact: true }).click();
+    await expect(page.getByLabel('Project name')).toHaveValue('Pascal Mosaic');
+    await page.getByLabel('Open project file').setInputFiles({ name, mimeType: name.endsWith('.svg') ? 'image/svg+xml' : 'application/json', buffer });
+    await expect(page.getByLabel('Project name')).toHaveValue('Crosswind Contours');
+    await expect(path).toHaveAttribute('d', pausedPath!);
+    await controls(page);
+    await expect(generation).toHaveValue(String(capturedGeneration));
+    await controls(page, false);
+  }
+});
+
 test('can cancel an expensive render while keeping the last completed SVG', async ({ page }) => {
   await start(page);
   const p = freshPreset(); p.name = 'Heavy recipe'; p.layers = p.layers.slice(0, 1); p.layers[0].detail = 256;

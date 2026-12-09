@@ -53,6 +53,24 @@ PRESETS.push(
       { ...createTransform('repeat', 'digital-repeat'), value: 2 },
     ] },
   ], '#101727') },
+  { id: 'pascal-mosaic', category: 'AUTOMATON', description: 'Pascal weights spread a sparse seed into a mosaic modulo 3.', project: {
+    ...project('Pascal Mosaic', 104729, [{
+      ...layer('pascal-mosaic-a', { name: 'Pascal lattice', projection: 'plane', style: 'mosaic', ...palette('copper'),
+        detail: 64, opacity: 1, blend: 'source-over', mirror: false, jitter: 0, warp: 0, twist: 0, contrast: 1, threshold: 0.02 }),
+      relations: [{ ...createSource('automaton', 'pascal-mosaic-source'),
+        automaton: { rule: 'pascal', size: 64, density: 2 } }],
+    }], '#21171b'),
+    motion: { rotate: false, twist: false, speed: 5, amplitude: 0.35, time: 0.75 },
+  } },
+  { id: 'crosswind-contours', category: 'AUTOMATON', description: 'Bands of color trace a lattice evolved by neighbor sums modulo 5.', project: {
+    ...project('Crosswind Contours', 161803, [{
+      ...layer('crosswind-a', { name: 'Crosswind lattice', projection: 'plane', style: 'contours', ...palette('lagoon'),
+        detail: 96, contours: 7, opacity: 1, blend: 'source-over', mirror: false, jitter: 0, warp: 0.15, twist: 0, contrast: 1, threshold: 0.02 }),
+      relations: [{ ...createSource('automaton', 'crosswind-source'), prime: '5',
+        automaton: { rule: 'neighbor-sum', size: 96, density: 18 } }],
+    }], '#0c171e'),
+    motion: { rotate: false, twist: false, speed: 5, amplitude: 0.35, time: 4 },
+  } },
 );
 
 export function freshPreset(index = 0): Project { return structuredClone(PRESETS[index].project); }
@@ -64,7 +82,19 @@ export function varyProject(source: Project, seed: number, locks: Locks, gentle:
   next.seed = locks.geometry ? source.seed : seed; next.motion.time = 0;
   next.layers = next.layers.map(l => {
     if (!locks.structure) {
-      l.relations = l.relations.map(r => r.locked ? r : r.kind === 'source' ? { ...r, prime: String(pick([2, 3, 5, 7, 11, 13, 17, 37, 97, 257])), ...(gentle ? {} : { mode: pick(['valuation', 'residue'] as const) }), frequency: perturb(r.frequency, gentle ? 1 : 8, 0.1, 30) } : { ...r, value: ['quantize', 'repeat', 'mirror'].includes(r.transform) ? r.value : perturb(r.value, (parameterRange(r, 'value')[1] - parameterRange(r, 'value')[0]) * (gentle ? 0.1 : 0.4), parameterRange(r, 'value')[0], parameterRange(r, 'value')[1]) });
+      l.relations = l.relations.map(r => {
+        if (r.locked) return r;
+        if (r.kind === 'transform') {
+          if (['quantize', 'repeat', 'mirror'].includes(r.transform)) return r;
+          const [min, max] = parameterRange(r, 'value');
+          return { ...r, value: perturb(r.value, (max - min) * (gentle ? 0.1 : 0.4), min, max) };
+        }
+        const prime = String(pick([2, 3, 5, 7, 11, 13, 17, 37, 97, 257]));
+        if (r.source === 'automaton') {
+          return { ...r, prime, automaton: { ...r.automaton, density: Math.round(perturb(r.automaton.density, gentle ? 6 : 20, 1, 50)) } };
+        }
+        return { ...r, prime, ...(gentle ? {} : { mode: pick(['valuation', 'residue'] as const) }), frequency: perturb(r.frequency, gentle ? 1 : 8, 0.1, 30) };
+      });
       if (!gentle) { l.style = pick(['threads', 'threads', 'mosaic', 'contours']); }
     }
     if (!locks.geometry) {

@@ -3,10 +3,11 @@ import { flushSync } from 'react-dom';
 import { ArrowDown, ArrowUp, Check, ChevronDown, CircleHelp, Copy, Download, Eye, EyeOff, FileJson, FolderOpen, Grid2X2, Layers3, Leaf, LockKeyhole, Maximize2, Palette, Pause, Play, Plus, Redo2, RotateCcw, Settings2, Shuffle, SlidersHorizontal, Sparkles, Square, Trash2, Undo2, UnlockKeyhole, Waves, X } from 'lucide-react';
 import RelationEditor from './components/RelationEditor';
 import PresetLibrary, { SavePresetDialog } from './components/PresetLibrary';
-import { hasRelationAnimation } from './lib/relations';
+import { AUTOMATON_GENERATIONS_PER_SECOND, automatonGeneration, hasAutomaton, hasRelationAnimation, LAST_AUTOMATON_GENERATION } from './lib/relations';
 import { projectFromFile } from './lib/svg';
 import Artboard from './components/Artboard';
 import PresetThumbnail from './components/PresetThumbnail';
+import StudioTutorial from './components/StudioTutorial';
 import { DraftInput, IconButton, Modal, Range, Section, Select, Toggle } from './components/Controls';
 import { useProject } from './hooks/useProject';
 import { createLayer, dimensions, PALETTES, serializeProject, type Layer, type Locks, type Project } from './lib/model';
@@ -33,6 +34,9 @@ export default function App() {
   const [selected, setSelected] = useState(project.layers[0].id);
   const layer = project.layers.find(l => l.id === selected) ?? project.layers[0];
   const [playing, setPlaying] = useState(false);
+  const hasVisibleAutomaton = project.layers.some(l => l.visible && l.opacity > 0 && hasAutomaton(l.relations));
+  const presentedTime = useRef<number | null>(null);
+  const [presentedGeneration, setPresentedGeneration] = useState(automatonGeneration(project.motion.time));
   const elapsed = useRef(project.motion.time);
   const playhead = useRef<HTMLOutputElement | null>(null);
   const updatePlayhead = useCallback((time: number) => {
@@ -78,7 +82,9 @@ export default function App() {
 
   const patchLayer = (patch: Partial<Layer>) => edit(p => ({ ...p, layers: p.layers.map(l => l.id === layer.id ? { ...l, ...patch } : l) }));
   const patchMotion = (patch: Partial<Project['motion']>) => edit(p => ({ ...p, motion: { ...p.motion, ...patch } }));
-  const snapshot = useCallback((): Project => ({ ...project, motion: { ...project.motion, time: clock.current } }), [project]);
+  const captureTime = useCallback((time: number) => playing && hasVisibleAutomaton ? presentedTime.current ?? time : clock.current,
+    [playing, hasVisibleAutomaton]);
+  const snapshot = useCallback((): Project => ({ ...project, motion: { ...project.motion, time: captureTime(project.motion.time) } }), [project, captureTime]);
   const save = useCallback(() => {
     const active = document.activeElement;
     // Blur commits a focused draft before the shortcut reads the history snapshot.
@@ -94,12 +100,42 @@ export default function App() {
       return;
     }
     const current = getCurrent();
-    const target = { ...current, motion: { ...current.motion, time: clock.current } };
+    const target = { ...current, motion: { ...current.motion, time: captureTime(current.motion.time) } };
     download(new Blob([serializeProject(target)], { type: 'application/json' }), `${fileName(current.name)}.weave.json`);
     notify('Project downloaded. Open this file to continue on any device.');
-  }, [getCurrent, notify]);
-  const pause = () => { setPlaying(false); patchMotion({ time: clock.current }); };
-  const togglePlayback = () => { if (playing) pause(); else if (!project.motion.rotate && !project.motion.twist && !project.layers.some(l => hasRelationAnimation(l.relations))) notify('Enable an animation on a relation or in the Motion panel first.'); else setPlaying(true); };
+  }, [captureTime, getCurrent, notify]);
+  const resetPlayhead = (time: number) => {
+    setPlaying(false);
+    presentedTime.current = null;
+    clock.current = time;
+    updatePlayhead(time);
+  };
+  const seek = (time: number) => {
+    resetPlayhead(time);
+    patchMotion({ time });
+  };
+  const changeSeed = (seed: number) => {
+    if (seed === project.seed) return;
+    const resetGeneration = project.layers.some(l => hasAutomaton(l.relations));
+    if (resetGeneration) resetPlayhead(0);
+    edit(p => ({ ...p, seed, motion: resetGeneration ? { ...p.motion, time: 0 } : p.motion }));
+  };
+  const pause = () => seek(captureTime(project.motion.time));
+  const onAutomatonFrame = (time: number, finished: boolean) => {
+    presentedTime.current = time;
+    setPresentedGeneration(automatonGeneration(time));
+    if (playing && finished) seek(time);
+  };
+  const togglePlayback = () => {
+    if (playing) pause();
+    else if (!hasVisibleAutomaton && !project.motion.rotate && !project.motion.twist && !project.layers.some(l => hasRelationAnimation(l.relations))) {
+      notify('Enable an animation on a relation or in the Motion panel first.');
+    } else {
+      presentedTime.current = null;
+      setPresentedGeneration(automatonGeneration(project.motion.time));
+      setPlaying(true);
+    }
+  };
 
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
@@ -159,7 +195,7 @@ export default function App() {
       <a className="brand" href="./" onClick={e => e.preventDefault()} aria-label="Arithmetic Weave studio"><span className="brand-symbol"><WeaveMark /></span><span>arithmetic<span className="brand-light">weave</span><small>GENERATIVE ART STUDIO</small></span></a>
       <div className="header-note"><span className="little-line" /> An exploration of numbers & form</div>
       <div className="header-actions">
-        <IconButton label="Help and manual" onClick={() => setModal('help')}><CircleHelp size={19} /></IconButton><span className="header-divider" />
+        <IconButton label="Open studio tutorial" onClick={() => setModal('help')}><CircleHelp size={19} /></IconButton><span className="header-divider" />
         <button className="button subtle open-button" aria-label="Open project" onClick={() => input.current?.click()}><FolderOpen size={16} /><span>Open</span></button>
         <button className="button subtle preset-save-button" aria-label="Save preset" onClick={savePreset}><Plus size={16} /><span>Save preset</span></button>
         <button className="button subtle save-button" aria-label="Save project" onClick={save}><FileJson size={16} /><span>Save project</span></button>
@@ -178,13 +214,13 @@ export default function App() {
         <div className="stage" style={{ '--art-background': project.background } as React.CSSProperties}>
           <div className="stage-caption"><span className="eyebrow">THE BEAUTY BETWEEN NUMBERS</span><span className="stage-subtitle">A little structure. Infinite possibility.</span></div>
           <div className="stage-format"><span>{project.aspect === 'square' ? '1:1' : project.aspect === 'portrait' ? '3:4' : '4:3'}</span><Square size={12} /></div>
-          <Artboard key={ready ? 'ready' : 'restoring'} editing={editing} onNotices={updateNotices} project={project} playing={playing} clock={clock} onError={notify} onFrame={updatePlayhead} />
+          <Artboard key={ready ? 'ready' : 'restoring'} editing={editing} onNotices={updateNotices} project={project} playing={playing} clock={clock} onError={notify} onFrame={updatePlayhead} onAutomatonFrame={onAutomatonFrame} />
           <div className="stage-footnote"><span className="formula-label">{visiblePrimes.length ? visiblePrimes.map(p => `p ${p}`).join(' / ') : project.layers.some(l => l.visible) ? 'Procedural field' : 'All layers hidden'}</span><span>{project.layers.filter(l => l.visible).length} {project.layers.filter(l => l.visible).length === 1 ? 'layer' : 'layers'} · seed {project.seed}</span></div>
           <button className={`play-button ${playing ? 'playing' : ''}`} onClick={togglePlayback} aria-label={playing ? 'Pause animation' : 'Play animation'} title={playing ? 'Pause animation' : 'Play animation'}>{playing ? <Pause size={16} fill="currentColor" /> : <Play size={16} fill="currentColor" />}<span>{playing ? 'Pause' : 'Bring it to life'}</span></button>
         </div>
 
-        <div className="preset-tray"><div className="tray-heading"><span className="eyebrow">A PLACE TO BEGIN</span><button onClick={() => setModal('gallery')}>Explore presets <Plus size={12} /></button></div><div className="preset-strip">{PRESETS.map((p, index) => <button key={p.id} className={`preset-card ${activePreset === p.id ? 'selected' : ''}`} onClick={() => load(freshPreset(index))} aria-label={`Load ${p.project.name} preset`}><div className="preset-image"><PresetThumbnail project={p.project} paused={playing || editing || !ready} />{activePreset === p.id && <span className="preset-selected"><Check size={10} /></span>}</div><span>{p.project.name}</span><small>{p.category}</small></button>)}</div></div>
-        <footer className="studio-footer"><span><WeaveMark size={14} /> Made of mathematics. Shaped by you.</span><button onClick={() => setModal('help')}>About the process <CircleHelp size={12} /></button></footer>
+        <div className="preset-tray"><div className="tray-heading"><span className="eyebrow">A PLACE TO BEGIN</span><div className="tray-actions"><button onClick={() => setModal('help')}>Tutorial <CircleHelp size={13} /></button><button onClick={() => setModal('gallery')}>Explore presets <Plus size={12} /></button></div></div><div className="preset-strip">{PRESETS.map((p, index) => <button key={p.id} className={`preset-card ${activePreset === p.id ? 'selected' : ''}`} onClick={() => load(freshPreset(index))} aria-label={`Load ${p.project.name} preset`}><div className="preset-image"><PresetThumbnail project={p.project} paused={playing || editing || !ready} />{activePreset === p.id && <span className="preset-selected"><Check size={10} /></span>}</div><span>{p.project.name}</span><small>{p.category}</small></button>)}</div></div>
+        <footer className="studio-footer"><span><WeaveMark size={14} /> Made of mathematics. Shaped by you.</span></footer>
       </section>
 
       {mobilePanel && <button className="panel-backdrop" tabIndex={-1} aria-hidden="true" onClick={() => setMobilePanel(false)} />}
@@ -235,10 +271,16 @@ export default function App() {
               <label className="seed-field"><span>Random seed</span><DraftInput label="Random seed" value={String(project.seed)} inputMode="numeric" validate={raw => {
                 if (!/^\d+$/.test(raw) || Number(raw) > 4294967295) throw new Error('Enter a whole number from 0 to 4294967295.');
                 return String(Number(raw));
-              }} onCommit={raw => edit(p => ({ ...p, seed: Number(raw) }))} /></label>
+              }} onCommit={raw => changeSeed(Number(raw))} /></label>
               <button className="button full secondary" onClick={savePreset}><Plus size={15} /> Save to preset library</button>
             </Section>
-          </> : <div className="motion-panel"><div className="motion-intro"><span className="motion-symbol"><Waves size={30} /></span><p className="eyebrow">PATTERNS IN MOTION</p><h2>Let the weave breathe.</h2><p>Turn a still composition into a slow, living study of shape and symmetry.</p></div><Toggle label="Rotation" hint="A continuous turn around the center" checked={project.motion.rotate} onChange={rotate => patchMotion({ rotate })} /><Toggle label="Breathing twist" hint="A gentle, periodic deformation" checked={project.motion.twist} onChange={twist => patchMotion({ twist })} /><Range label="Motion speed" value={project.motion.speed} min={1} max={30} step={1} begin={begin} end={end} onChange={speed => patchMotion({ speed })} /><Range label="Breath amplitude" value={project.motion.amplitude} min={0} max={2} step={0.05} begin={begin} end={end} onChange={amplitude => patchMotion({ amplitude })} /><div className="motion-time"><span>PLAYHEAD</span><output ref={playhead}>{formatPlayhead(elapsed.current)}</output></div><div className="motion-buttons"><button className="button primary" onClick={togglePlayback}>{playing ? <Pause size={16} /> : <Play size={16} />}{playing ? 'Pause' : 'Play animation'}</button><IconButton label="Restart animation" onClick={() => { clock.current = 0; updatePlayhead(0); patchMotion({ time: 0 }); }}><RotateCcw size={17} /></IconButton></div><p className="panel-hint">Animate individual relation parameters using their wave buttons in Design. Pause at a moment you love, then export it as a full-resolution image. Playback uses a lighter preview.</p></div>}
+          </> : <div className="motion-panel"><div className="motion-intro"><span className="motion-symbol"><Waves size={30} /></span><p className="eyebrow">PATTERNS IN MOTION</p><h2>Let the weave breathe.</h2><p>Turn a still composition into a slow, living study of shape and symmetry.</p></div><Toggle label="Rotation" hint="A continuous turn around the center" checked={project.motion.rotate} onChange={rotate => patchMotion({ rotate })} /><Toggle label="Breathing twist" hint="A gentle, periodic deformation" checked={project.motion.twist} onChange={twist => patchMotion({ twist })} /><Range label="Motion speed" value={project.motion.speed} min={1} max={30} step={1} begin={begin} end={end} onChange={speed => patchMotion({ speed })} /><Range label="Breath amplitude" value={project.motion.amplitude} min={0} max={2} step={0.05} begin={begin} end={end} onChange={amplitude => patchMotion({ amplitude })} /><div className="motion-time"><span>PLAYHEAD</span><output ref={playhead}>{formatPlayhead(elapsed.current)}</output></div>
+          {hasVisibleAutomaton && <div onFocusCapture={() => { if (playing) pause(); }}>
+            <Range label="Generation" value={playing ? presentedGeneration : automatonGeneration(project.motion.time)}
+              min={0} max={LAST_AUTOMATON_GENERATION} step={1} begin={begin} end={end}
+              onChange={generation => seek(generation / AUTOMATON_GENERATIONS_PER_SECOND)} />
+          </div>}
+          <div className="motion-buttons"><button className="button primary" onClick={togglePlayback}>{playing ? <Pause size={16} /> : <Play size={16} />}{playing ? 'Pause' : 'Play animation'}</button><IconButton label="Restart animation" onClick={() => { if (hasVisibleAutomaton) seek(0); else { clock.current = 0; updatePlayhead(0); patchMotion({ time: 0 }); } }}><RotateCcw size={17} /></IconButton></div><p className="panel-hint">Animate individual relation parameters using their wave buttons in Design. Pause at a moment you love, then export it as a full-resolution image. Playback uses a lighter preview.</p></div>}
         </div>
         <div className="variation-panel"><div className="variation-label"><span className="eyebrow">LEAVE ROOM FOR CHANCE</span><Sparkles size={13} /></div><div className="variation-buttons"><button className="button primary" onClick={() => makeVariation(false)}><Shuffle size={15} /> New composition</button><button className="button secondary" onClick={() => makeVariation(true)} title="Make a gentle variation"><Sparkles size={15} /> Mutate</button></div><div className="locks"><span>Keep</span>{(['structure', 'geometry', 'colors'] as const).map(key => <button key={key} className={locks[key] ? 'locked' : ''} aria-pressed={locks[key]} title={`${locks[key] ? 'Unlock' : 'Lock'} ${key} during randomization`} onClick={() => setLocks(v => ({ ...v, [key]: !v[key] }))}>{locks[key] ? <LockKeyhole size={10} /> : <UnlockKeyhole size={10} />}{key === 'colors' ? 'color' : key}</button>)}</div></div>
       </aside>
@@ -251,6 +293,6 @@ export default function App() {
     {modal === 'savePreset' && <SavePresetDialog project={snapshot()} existingId={loadedPresetId} onClose={() => setModal(null)} onSaved={id => { setLoadedPresetId(id); setModal(null); }} notify={notify} />}
     {modal === 'gallery' && <PresetLibrary current={snapshot()} onLoad={load} onClose={() => setModal(null)} onSave={savePreset} onDownload={p => { void exportArtwork('svg', p, false); }} notify={notify} />}
 
-    {modal === 'help' && <Modal title="Numbers in. Wonder out." subtitle="A small guide to your arithmetic art studio." onClose={() => setModal(null)} wide><div className="help-content"><div className="help-callout"><WeaveMark size={44} /><p>Arithmetic Weave turns the hidden structure of factorials and prime numbers into a material you can shape.</p></div><div className="help-columns"><section><h3>Try one complete edit</h3><p>Choose Tidal memory below the canvas. On a phone, tap Open controls. In Layers, type 75 in Opacity (%) and press Enter. Close the controls on mobile, then use Undo and Redo to compare. Choose Save project, reopen the downloaded file with Open, then choose Export and download a PNG or editable SVG.</p><h3>Start with a feeling</h3><p>Choose a preset below the canvas. Select a layer, open Relations, and browse prime pages or enter any unsigned 64-bit prime. Then explore Threads, Mosaic, or Contours. Switch the projection to reshape the same pattern.</p><h3>Build your composition</h3><p>Add as many layers as your composition needs. Select their palettes, change opacity and blend modes, and use cutout threshold to reveal space between marks. Scale, twist, and organic warp change the geometry.</p><h3>Make happy accidents</h3><p>New composition makes a bold variation. Mutate makes a smaller one. Lock structure, geometry, or color to keep that group unchanged. The seed makes every result reproducible.</p></section><section><h3>Keep a moment</h3><p>The Motion panel animates rotation and breathing twist. Wave buttons beside relation parameters animate the rules themselves. Pause to refine the result, then export SVG with an editable recipe or PNG at up to 4096 pixels. Zoom and pan affect only your view.</p><h3>Save your work</h3><p>The last project is saved on this device automatically. Save project downloads a .weave.json file containing every setting and the playhead. Use Open to restore JSON or a studio SVG on another device. Save preset keeps a named local favorite; the library supports updating, renaming, and duplicating it.</p><h3>Move freely</h3><p>Scroll over the artwork to zoom and drag to pan. On a phone, swipe with one finger to scroll the studio, or use two fingers to pan and pinch. You can also use the canvas toolbar. Double-click to fit the artboard. Undo and redo are available in the top bar. A slider gesture counts as one edit.</p></section></div><section className="math-explanation"><span className="eyebrow">BEHIND THE THREADS</span><h3>Factorials meet prime numbers.</h3><p>A binomial source samples a coefficient: C(i + j, i) = (i + j)! / (i! j!). Prime multiplicity counts how often the selected prime divides this number. Modular residues use the remainder after division by that prime.</p><p>Legendre’s formula computes factorial exponents without huge numbers. Lucas’s theorem computes residues digit by digit. Kummer’s theorem gives a surprising interpretation: the prime exponent is the number of carries when adding i and j in base p.</p><p>Add relation combines new sources with the result above them. Transformations resample or reshape that field. Sources also include factorials, integers, digit sums, waves, and smooth seeded noise. Their values become color, displacement, masks, and contours. Geometry and seeded grain are artistic transformations of the exact arithmetic field.</p><a href="https://dms.umontreal.ca/~andrew/Binomial/intro.html" target="_blank" rel="noreferrer">Read the mathematical background</a></section><div className="keyboard-shortcuts"><span><kbd>Ctrl / ⌘</kbd> + <kbd>S</kbd> Save project</span><span><kbd>Ctrl / ⌘</kbd> + <kbd>Z</kbd> Undo</span><span><kbd>Ctrl / ⌘</kbd> + <kbd>Shift</kbd> + <kbd>Z</kbd> Redo</span></div></div></Modal>}
+    {modal === 'help' && <StudioTutorial onClose={() => setModal(null)} />}
   </div>;
 }

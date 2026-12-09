@@ -80,15 +80,29 @@ test('plays, pauses, restarts, and exports a transparent PNG at the requested si
   expect(alpha).toBe(0);
 });
 
-test('provides a preset gallery and an English manual without horizontal overflow', async ({ page }) => {
+test('provides a preset gallery and a chapter-based tutorial without horizontal overflow', async ({ page }) => {
   await page.getByRole('button', { name: /Explore presets/ }).click();
   await expect(page.getByRole('dialog')).toBeVisible();
   await page.getByRole('dialog').getByRole('button', { name: /Tidal memory/ }).click();
   await expect(page.getByLabel('Project name')).toHaveValue('Tidal memory');
-  const help = page.getByRole('button', { name: 'Help and manual', exact: true });
-  if (await help.isVisible()) await help.click(); else await page.getByRole('button', { name: 'About the process', exact: true }).click();
-  await expect(page.getByRole('dialog')).toContainText('Factorials meet prime numbers.');
-  await page.getByRole('button', { name: 'Close dialog', exact: true }).click();
+  await page.getByRole('button', { name: 'Tutorial', exact: true }).click();
+  const tutorial = page.getByRole('dialog', { name: 'Studio tutorial' });
+  const chapters = tutorial.getByRole('navigation', { name: 'Tutorial chapters' });
+  await expect(tutorial.getByRole('heading', { name: 'Quick start', exact: true })).toBeVisible();
+  await tutorial.getByRole('button', { name: /Next up.*Compose/ }).click();
+  await expect(tutorial.getByRole('heading', { name: 'Compose', exact: true })).toBeFocused();
+  await expect(chapters.getByRole('button', { name: 'Compose', exact: true })).toHaveAttribute('aria-current', 'step');
+  await chapters.getByRole('button', { name: 'Prime lattices', exact: true }).click();
+  await expect(tutorial).toContainText('Pascal Mosaic');
+  await expect(tutorial).toContainText('generation 63');
+  await chapters.getByRole('button', { name: 'Save and export', exact: true }).click();
+  await expect(tutorial).toContainText('.weave.json');
+  await chapters.getByRole('button', { name: 'Techniques', exact: true }).click();
+  await expect(tutorial).toContainText('Factorials meet prime numbers.');
+  await expect(tutorial).toContainText('marching squares');
+  await expect(tutorial.getByRole('link', { name: 'Read the mathematical and rendering details' })).toHaveAttribute('href', /docs\/MATHEMATICS\.md$/);
+  expect(await tutorial.evaluate(dialog => dialog.scrollWidth <= dialog.clientWidth)).toBe(true);
+  await tutorial.getByRole('button', { name: 'Close dialog', exact: true }).click();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 

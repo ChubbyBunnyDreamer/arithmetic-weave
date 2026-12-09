@@ -1,5 +1,5 @@
 import { primeValue, uint64 } from './primes';
-import { createSource, parameterRange, SOURCES, TRANSFORMS, COMBINATIONS, type Relation } from './relations';
+import { AUTOMATON_RULES, COMBINATIONS, createSource, LATTICE_SIZES, parameterRange, SOURCES, TRANSFORMS, type Relation, type SourceRelation } from './relations';
 export { createSource, createTransform } from './relations';
 export type { Relation, SourceRelation, TransformRelation, Animation } from './relations';
 
@@ -56,11 +56,24 @@ function parseRelation(raw: unknown): Relation {
   let r: Relation;
   const base = { id: raw.id, name: raw.name, enabled: raw.enabled, locked: raw.locked, animations: {} };
   if (raw.kind === 'source') {
-    requireThat(SOURCES.some(s => s.value === raw.source) && COMBINATIONS.includes(raw.combine as never), 'Invalid source or combination.');
+    const source = SOURCES.find(s => s.value === raw.source)?.value;
+    requireThat(source && COMBINATIONS.includes(raw.combine as never), 'Invalid source or combination.');
     primeValue(raw.prime); uint64(raw.offset, 'Offset'); requireThat(uint64(raw.step, 'Step') > 0n, 'Step must be positive.');
     requireThat(['valuation', 'residue'].includes(raw.mode as string) && ['x', 'y', 'sum'].includes(raw.axis as string) && ['sine', 'cosine'].includes(raw.wave as string), 'Invalid source mode.');
     requireThat(numberIn(raw.amount, 0, 1) && numberIn(raw.frequency, 0.1, 30) && numberIn(raw.phase, -2, 2), 'Invalid source parameters.');
-    r = { ...base, kind: 'source', source: raw.source as never, combine: raw.combine as never, prime: raw.prime as string, offset: raw.offset as string, step: raw.step as string, mode: raw.mode as never, axis: raw.axis as never, wave: raw.wave as never, amount: raw.amount as number, frequency: raw.frequency as number, phase: raw.phase as number };
+    const fields: Omit<SourceRelation, 'source' | 'automaton'> = {
+      ...base, kind: 'source', combine: raw.combine as never, prime: raw.prime as string, offset: raw.offset as string,
+      step: raw.step as string, mode: raw.mode as never, axis: raw.axis as never, wave: raw.wave as never,
+      amount: raw.amount as number, frequency: raw.frequency as number, phase: raw.phase as number,
+    };
+    if (source === 'automaton') {
+      const settings = raw.automaton;
+      requireThat(plain(settings), 'Missing cellular automaton settings.');
+      const rule = AUTOMATON_RULES.find(option => option.value === settings.rule)?.value;
+      const size = LATTICE_SIZES.find(option => option === settings.size);
+      requireThat(rule && size && numberIn(settings.density, 1, 50) && Number.isInteger(settings.density), 'Invalid cellular automaton settings.');
+      r = { ...fields, source, mode: 'residue', automaton: { rule, size, density: settings.density as number } };
+    } else r = { ...fields, source };
   } else {
     requireThat(raw.kind === 'transform' && TRANSFORMS.includes(raw.transform as never), 'Invalid transform.');
     r = { ...base, kind: 'transform', transform: raw.transform as never, value: raw.value as number, secondary: raw.secondary as number };

@@ -1,7 +1,8 @@
 import { bigBinomialResidue, bigBinomialValuation, bigFactorialValuation, inverse, pointNoise } from './math';
-import { animatedParameter, isAnimated, type Relation, type SourceRelation } from './relations';
+import { latticeField } from './automaton';
+import { animatedParameter, automatonGeneration, isAnimated, type Relation, type SourceRelation } from './relations';
 
-export type ScalarField = { values: Float32Array; size: number };
+export type ScalarField = { values: Float32Array; size: number; discrete?: boolean };
 export type Work = { checkpoint: (message?: string) => Promise<void> };
 export const immediate: Work = { checkpoint: async () => {} };
 const cache = new Map<string, ScalarField>();
@@ -38,6 +39,15 @@ export function sample(field: ScalarField, u: number, v: number, wrap = false) {
 }
 
 async function sourceField(r: SourceRelation, size: number, seed: number, time: number, work: Work): Promise<ScalarField> {
+  if (r.source === 'automaton') {
+    const generation = automatonGeneration(time);
+    const key = JSON.stringify(['automaton', size, seed, r.prime, r.automaton, generation]);
+    const found = cached(key);
+    if (found) return found;
+    const field = await latticeField(r.automaton, BigInt(r.prime), seed, generation, size, work);
+    remember(key, field);
+    return field;
+  }
   const frequency = animatedParameter(r, 'frequency', time), phase = animatedParameter(r, 'phase', time);
   const continuous = r.source === 'wave' || r.source === 'noise';
   const varying = continuous && [r.animations.frequency, r.animations.phase].some(isAnimated);
@@ -102,7 +112,13 @@ export async function evaluatePipeline(relations: Relation[], size: number, seed
   for (const r of relations) {
     if (!r.enabled) continue;
     await work.checkpoint(`Evaluating ${r.name}`);
-    if (prefix) prefix = Object.values(r.animations).some(isAnimated) ? '' : prefix + JSON.stringify(r);
+    if (prefix) {
+      if (Object.values(r.animations).some(isAnimated)) prefix = '';
+      else {
+        prefix += JSON.stringify(r);
+        if (r.kind === 'source' && r.source === 'automaton') prefix += `:${automatonGeneration(time)}`;
+      }
+    }
     const found = prefix && cached(prefix);
     if (r.kind === 'source') {
       const source = await sourceField(r, size, seed, time, work);
@@ -111,7 +127,9 @@ export async function evaluatePipeline(relations: Relation[], size: number, seed
         constant = source.values.every(v => v === source.values[0]);
         constantFields.set(source, constant);
       }
-      if (constant) notices[r.id] = 'Constant in this domain. Try a different Offset, Step, or axis.';
+      if (constant) notices[r.id] = r.source === 'automaton'
+        ? 'This generation is uniform. Try another generation, prime, or starting density.'
+        : 'Constant in this domain. Try a different Offset, Step, or axis.';
       if (found) { field = found; continue; }
       if (!field) field = source;
       else {
