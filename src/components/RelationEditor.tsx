@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ArrowDown, ArrowUp, ChevronDown, ChevronLeft, ChevronRight, Copy, Eye, EyeOff, LockKeyhole, Plus, Sparkles, Trash2, UnlockKeyhole, Waves } from 'lucide-react';
 import { DraftInput, IconButton, Modal, Range, Select, Toggle } from './Controls';
-import { COMBINATIONS, createSource, createTransform, parameterRange, SOURCES, title, TRANSFORMS, type Animation, type Relation, type SourceRelation } from '../lib/relations';
-import { nextPrime, primePage, primeValue, uint64 } from '../lib/primes';
+import { COMBINATIONS, createSource, createTransform, parameterRange, SOURCES, title, TRANSFORMS, type Animation, type Relation } from '../lib/relations';
+import { uint64 } from '../lib/primes';
+import PrimePicker from './PrimePicker';
 
 function DecimalField({ label, value, onChange, positive = false }: { label: string; value: string; onChange: (v: string) => void; positive?: boolean }) {
   return <label className="decimal-field"><span>{label}</span><DraftInput label={label} inputMode="numeric" value={value}
@@ -11,24 +12,6 @@ function DecimalField({ label, value, onChange, positive = false }: { label: str
       if (positive && !n) throw new Error('Step must be positive.');
       return n.toString();
     }} onCommit={onChange} /></label>;
-}
-
-export function PrimePicker({ value, onChange }: { value: string; onChange: (prime: string) => void }) {
-  const primeInput = useRef<HTMLInputElement>(null);
-  const [choice, setChoice] = useState(0);
-  const [error, setError] = useState(''), [busy, setBusy] = useState(false);
-  const choose = (prime: string) => { setChoice(n => n + 1); setError(''); onChange(prime); };
-  const [page, setPage] = useState(['2', '3', '5', '7', '11', '13', '17', '19', '23', '29', '31']);
-  const advance = (direction: number) => {
-    try { const p = nextPrime(uint64(primeInput.current?.value.trim(), 'Prime'), direction); if (!p) { setError('No further prime in the supported 64-bit range.'); return; } choose(p.toString()); } catch (e) { setError((e as Error).message); }
-  };
-  return <div className="prime-control"><div className="field-label"><span>Prime number</span><span className="tiny-note">Exact · unsigned 64-bit</span></div>
-    <div className="prime-picker" role="group" aria-label="Prime number">{page.map(p => <button key={p} className={value === p ? 'selected' : ''} aria-pressed={value === p} onClick={() => choose(p)}>{p}</button>)}</div>
-    <div className="prime-entry"><IconButton label="Previous prime" onClick={() => advance(-1)}><ChevronLeft size={16} /></IconButton><label><span className="visually-hidden">Prime value</span><DraftInput key={choice} inputRef={primeInput} inputMode="numeric" label="Prime value" value={value} validate={raw => primeValue(raw).toString()} onCommit={prime => { setError(''); onChange(prime); }} /></label><IconButton label="Next prime" onClick={() => advance(1)}><ChevronRight size={16} /></IconButton></div>
-    {error && <p className="inline-error" role="alert">{error}</p>}
-    <button className="load-more-primes" disabled={busy} onClick={async () => { setBusy(true); try { const next = await primePage(BigInt(page.at(-1)!)); if (next.length) setPage(next); else setError('Reached the end of the supported 64-bit range.'); } catch (e) { setError((e as Error).message); } finally { setBusy(false); } }}>{busy ? 'Finding primes…' : 'More primes'} <Plus size={12} /></button>
-    {page[0] !== '2' && <button className="text-reset" onClick={() => setPage(['2', '3', '5', '7', '11', '13', '17', '19', '23', '29', '31'])}>Back to small primes</button>}
-  </div>;
 }
 
 export default function RelationEditor({ relations, onChange, notices, begin, end, detail }: { relations: Relation[]; onChange: (r: Relation[]) => void; notices: Record<string, string>; begin: () => void; end: () => void; detail: number }) {

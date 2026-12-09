@@ -3,7 +3,8 @@ const witnesses = [2n, 325n, 9375n, 28178n, 450775n, 9780504n, 1795265022n];
 const checked = new Map<string, boolean>();
 
 export function uint64(value: unknown, label = 'Value'): bigint {
-  if (typeof value !== 'string' || !/^(0|[1-9]\d*)$/.test(value) || value.length > 20) throw new Error(`${label} must be a nonnegative decimal integer.`);
+  if (typeof value !== 'string' || !/^(0|[1-9]\d*)$/.test(value)) throw new Error(`${label} must be a nonnegative decimal integer.`);
+  if (value.length > 20) throw new Error(`${label} must not exceed ${MAX_UINT64}.`);
   const result = BigInt(value);
   if (result > MAX_UINT64) throw new Error(`${label} must not exceed ${MAX_UINT64}.`);
   return result;
@@ -51,11 +52,20 @@ export function nextPrime(n: bigint, direction = 1): bigint | null {
   }
   return null;
 }
-export async function primePage(after: bigint, count = 24): Promise<string[]> {
-  const result: string[] = []; let n = after;
+export async function primePage(after: bigint, count = 24, signal?: AbortSignal): Promise<string[]> {
+  const result: string[] = [];
+  let n = after, batchStart = performance.now();
   for (let i = 0; i < count; i++) {
-    const next = nextPrime(n); if (next === null) break; n = next; result.push(n.toString());
-    if (i % 4 === 3) await new Promise(resolve => setTimeout(resolve, 0));
+    signal?.throwIfAborted();
+    const next = nextPrime(n);
+    if (next === null) break;
+    n = next;
+    result.push(n.toString());
+    if (performance.now() - batchStart >= 8) {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      batchStart = performance.now();
+    }
   }
+  signal?.throwIfAborted();
   return result;
 }

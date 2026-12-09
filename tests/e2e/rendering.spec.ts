@@ -2,6 +2,70 @@ import { expect, test } from '@playwright/test';
 import { createLayer, createSource } from '../../src/lib/model';
 import { freshPreset } from '../../src/lib/presets';
 
+test('zooms at the wheel pointer and keeps zoom within the toolbar limits', async ({ page, isMobile }) => {
+  test.skip(isMobile, 'The mobile project exercises touch gestures.');
+  await page.goto('/');
+  await expect(page.locator('.artwork path').first()).toBeAttached();
+  const host = page.locator('.artboard-host'), frame = page.locator('.export-frame-guide');
+  const area = (await host.boundingBox())!, before = (await frame.boundingBox())!;
+  const x = Math.round(area.x + area.width * 0.65), y = Math.round(area.y + area.height * 0.4);
+  const originX = (x - before.x) / before.width, originY = (y - before.y) / before.height;
+  await page.mouse.move(x, y);
+  await page.mouse.wheel(0, -180);
+  await expect.poll(async () => (await frame.boundingBox())!.width / before.width).toBeGreaterThan(1.2);
+  const anchored = (await frame.boundingBox())!;
+  expect(anchored.x + originX * anchored.width).toBeCloseTo(x, 0);
+  expect(anchored.y + originY * anchored.height).toBeCloseTo(y, 0);
+
+  for (let i = 0; i < 5; i++) await page.mouse.wheel(0, -600);
+  await expect(page.getByRole('button', { name: '400%', exact: true })).toBeVisible();
+  for (let i = 0; i < 6; i++) await page.mouse.wheel(0, 600);
+  await expect(page.getByRole('button', { name: '50%', exact: true })).toBeVisible();
+
+  const inspector = page.locator('.inspector-scroll');
+  const panel = (await inspector.boundingBox())!;
+  await page.mouse.move(panel.x + panel.width / 2, panel.y + panel.height / 2);
+  await page.mouse.wheel(0, 500);
+  await expect.poll(() => inspector.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
+  await expect(page.getByRole('button', { name: '50%', exact: true })).toBeVisible();
+});
+
+test('scrolls the studio with one finger and pans and zooms the artwork with two', async ({ page, isMobile }) => {
+  test.skip(!isMobile, 'The desktop project exercises wheel zoom.');
+  await page.goto('/');
+  const host = page.locator('.artboard-host'), frame = page.locator('.export-frame-guide');
+  await expect(page.locator('.artwork path').first()).toBeAttached();
+  // Use native input so the browser decides whether to scroll the page.
+  await page.setViewportSize({ width: 390, height: 620 });
+  const input = await page.context().newCDPSession(page);
+  const area = (await host.boundingBox())!;
+  const x = Math.round(area.x + area.width / 2), y = Math.round(area.y + area.height / 2);
+  await input.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y: y + 90 }] });
+  for (let distance = 25; distance <= 175; distance += 25) {
+    await input.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: y + 90 - distance }] });
+  }
+  await input.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(20);
+  await expect(page.getByRole('button', { name: '100%', exact: true })).toBeVisible();
+
+  const pinchArea = (await host.boundingBox())!;
+  const pinchY = Math.round(pinchArea.y + pinchArea.height / 2);
+  const before = (await frame.boundingBox())!;
+  const scroll = await page.evaluate(() => window.scrollY);
+  await input.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [
+    { id: 1, x: x - 40, y: pinchY }, { id: 2, x: x + 40, y: pinchY },
+  ] });
+  await input.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [
+    { id: 1, x: x - 35, y: pinchY + 35 }, { id: 2, x: x + 85, y: pinchY + 35 },
+  ] });
+  await input.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await expect(page.getByRole('button', { name: '150%', exact: true })).toBeVisible();
+  const after = (await frame.boundingBox())!;
+  expect(after.x + after.width / 2 - (before.x + before.width / 2)).toBeCloseTo(25, 0);
+  expect(after.y + after.height / 2 - (before.y + before.height / 2)).toBeCloseTo(35, 0);
+  expect(await page.evaluate(() => window.scrollY)).toBe(scroll);
+});
+
 test('pans at 400 percent without changing settled SVG geometry or its viewBox', async ({ page }) => {
   await page.goto('/');
   const path = page.locator('.artwork path[d*="C"]').first();

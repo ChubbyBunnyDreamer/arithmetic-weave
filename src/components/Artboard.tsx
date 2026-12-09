@@ -8,9 +8,17 @@ import type { FrameViewport, VectorScene } from '../lib/render';
 import VectorArtwork from './VectorArtwork';
 import { IconButton } from './Controls';
 
-type View = { zoom: number; x: number; y: number };
+type Point = { x: number; y: number };
+type View = Point & { zoom: number };
 const initialView: View = { zoom: 1, x: 0, y: 0 };
 const zoomSettleDelay = 650;
+const clampZoom = (zoom: number) => Math.min(4, Math.max(0.5, zoom));
+
+function anchoredView(start: View, factor: number, from: Point, to: Point = from): View {
+  const zoom = clampZoom(start.zoom * factor);
+  const ratio = zoom / start.zoom;
+  return { zoom, x: to.x - (from.x - start.x) * ratio, y: to.y - (from.y - start.y) * ratio };
+}
 
 export default function Artboard({ project, playing, editing, clock, onError, onFrame, onNotices }: { project: Project; playing: boolean; editing: boolean; clock: MutableRefObject<number>; onError: (message: string) => void; onFrame: (time: number) => void; onNotices?: (notices: Record<string, string>) => void }) {
   const host = useRef<HTMLDivElement>(null), renderer = useRef<Renderer | null>(null);
@@ -28,8 +36,7 @@ export default function Artboard({ project, playing, editing, clock, onError, on
   const [scene, setScene] = useState<VectorScene | null>(null), [progress, setProgress] = useState('Weaving your composition…');
   const rotationGroup = useRef<SVGGElement>(null);
   const cancelPreview = useRef(() => {});
-  const pointers = useRef(new Map<number, { x: number; y: number }>());
-  const pointerStart = useRef<{ view: View; distance: number; center: { x: number; y: number } } | null>(null);
+  const drag = useRef<{ id: number; view: View; start: Point } | null>(null);
   const callbacks = useRef({ onError, onFrame, onNotices }); callbacks.current = { onError, onFrame, onNotices };
 
   useEffect(() => {
@@ -263,37 +270,82 @@ export default function Artboard({ project, playing, editing, clock, onError, on
   }, []);
   const zoom = useCallback((factor: number) => {
     const current = pendingView.current;
-    moveView({ ...current, zoom: Math.min(4, Math.max(0.5, current.zoom * factor)) });
+    moveView({ ...current, zoom: clampZoom(current.zoom * factor) });
   }, [moveView]);
   useEffect(() => {
     const el = host.current!;
-    const wheel = (event: WheelEvent) => {
-      if (event.ctrlKey || event.metaKey) { event.preventDefault(); zoom(event.deltaY < 0 ? 1.08 : 1 / 1.08); }
+    const fromCenter = (x: number, y: number) => {
+      const bounds = el.getBoundingClientRect();
+      return { x: x - bounds.left - bounds.width / 2, y: y - bounds.top - bounds.height / 2 };
     };
+    const wheel = (event: WheelEvent) => {
+      if ((event.target as Element).closest('button') || !event.deltaY ||
+        (!event.ctrlKey && !event.metaKey && Math.abs(event.deltaX) > Math.abs(event.deltaY))) return;
+      event.preventDefault();
+      const unit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16
+        : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? el.clientHeight : 1;
+      const delta = Math.max(-240, Math.min(240, event.deltaY * unit));
+      moveView(anchoredView(pendingView.current, Math.exp(-delta * 0.002), fromCenter(event.clientX, event.clientY)));
+    };
+
+    let pinch: { view: View; center: Point; distance: number } | null = null;
+    const measurePinch = (event: TouchEvent) => {
+      const [first, second] = Array.from(event.touches).filter(touch =>
+        touch.target instanceof Element && el.contains(touch.target) && !touch.target.closest('button'));
+      if (!first || !second) return null;
+      return {
+        center: fromCenter((first.clientX + second.clientX) / 2, (first.clientY + second.clientY) / 2),
+        distance: Math.hypot(first.clientX - second.clientX, first.clientY - second.clientY),
+      };
+    };
+    const startPinch = (event: TouchEvent) => {
+      const points = measurePinch(event);
+      if (!points || !event.cancelable) return;
+      event.preventDefault();
+      pinch = { ...points, view: pendingView.current };
+    };
+    const movePinch = (event: TouchEvent) => {
+      if (!pinch || !event.cancelable) return;
+      const points = measurePinch(event);
+      if (!points) return;
+      event.preventDefault();
+      moveView(anchoredView(pinch.view, points.distance / Math.max(1, pinch.distance), pinch.center, points.center));
+    };
+    const endPinch = (event: TouchEvent) => {
+      const points = measurePinch(event);
+      pinch = pinch && points ? { ...points, view: pendingView.current } : null;
+    };
+    const cancelPinch = () => { pinch = null; };
+
     el.addEventListener('wheel', wheel, { passive: false });
-    return () => el.removeEventListener('wheel', wheel);
-  }, [zoom]);
+    el.addEventListener('touchstart', startPinch, { passive: false });
+    el.addEventListener('touchmove', movePinch, { passive: false });
+    el.addEventListener('touchend', endPinch);
+    el.addEventListener('touchcancel', cancelPinch);
+    return () => {
+      el.removeEventListener('wheel', wheel);
+      el.removeEventListener('touchstart', startPinch);
+      el.removeEventListener('touchmove', movePinch);
+      el.removeEventListener('touchend', endPinch);
+      el.removeEventListener('touchcancel', cancelPinch);
+    };
+  }, [moveView]);
   const reset = () => moveView(initialView);
   const [width, height] = size;
   const visualScale = view.zoom / rasterZoom;
   const cameraTransform = `translate3d(${view.x + (1 - visualScale) * width / 2}px, ${view.y + (1 - visualScale) * height / 2}px, 0) scale(${visualScale})`;
-  const beginPointers = () => {
-    const pts = [...pointers.current.values()];
-    if (!pts.length) { pointerStart.current = null; return; }
-    const center = pts.length > 1 ? { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 } : pts[0];
-    pointerStart.current = { view: pendingView.current, distance: pts.length > 1 ? Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) : 0, center };
-  };
   return <div className="artboard-shell">
-    <div ref={host} className="artboard-host" onDoubleClick={reset}
-      onPointerDown={e => { if ((e.target as Element).closest('button')) return; e.currentTarget.setPointerCapture(e.pointerId); pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY }); beginPointers(); }}
+    <div ref={host} className="artboard-host" onDoubleClick={e => { if (!(e.target as Element).closest('button')) reset(); }}
+      onPointerDown={e => {
+        if (e.pointerType === 'touch' || e.button !== 0 || drag.current || (e.target as Element).closest('button')) return;
+        e.currentTarget.setPointerCapture(e.pointerId);
+        drag.current = { id: e.pointerId, view: pendingView.current, start: { x: e.clientX, y: e.clientY } };
+      }}
       onPointerMove={e => {
-        if (!pointers.current.has(e.pointerId) || !pointerStart.current) return;
-        pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
-        const pts = [...pointers.current.values()], start = pointerStart.current;
-        const center = pts.length > 1 ? { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 } : pts[0];
-        const scale = pts.length > 1 && start.distance ? Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) / start.distance : 1;
-        moveView({ zoom: Math.min(4, Math.max(0.5, start.view.zoom * scale)), x: start.view.x + center.x - start.center.x, y: start.view.y + center.y - start.center.y });
-      }} onPointerUp={e => { pointers.current.delete(e.pointerId); beginPointers(); }} onPointerCancel={e => { pointers.current.delete(e.pointerId); beginPointers(); }}>
+        const active = drag.current;
+        if (active?.id !== e.pointerId) return;
+        moveView({ ...active.view, x: active.view.x + e.clientX - active.start.x, y: active.view.y + e.clientY - active.start.y });
+      }} onLostPointerCapture={e => { if (drag.current?.id === e.pointerId) drag.current = null; }}>
       {(rasterPlayback || showFrame) && <canvas ref={canvas} className="artwork-playback" aria-hidden="true" hidden={!showFrame} />}
       <svg className="artwork" xmlns="http://www.w3.org/2000/svg" viewBox={`${width / 2 - width / (2 * rasterZoom)} ${height / 2 - height / (2 * rasterZoom)} ${width / rasterZoom} ${height / rasterZoom}`} role="img" aria-label={`${project.name}, a generative arithmetic composition`} style={{ width, height, transform: cameraTransform }}>
         <g transform={`translate(${frameX} ${frameY}) scale(${fit})`}>

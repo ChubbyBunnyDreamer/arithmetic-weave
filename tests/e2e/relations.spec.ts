@@ -11,6 +11,90 @@ async function controls(page: Page, open = true) {
 }
 async function bytes(download: Download) { const stream = await download.createReadStream(), chunks: Buffer[] = []; for await (const c of stream!) chunks.push(Buffer.from(c)); return Buffer.concat(chunks); }
 
+test('jumps between prime pages, browses from a minimum, and handles the end of the range', async ({ page }) => {
+  await start(page); await controls(page);
+  const grid = page.getByRole('group', { name: 'Prime number', exact: true });
+  const pageNumber = page.getByLabel('Page', { exact: true });
+  const first = page.getByRole('button', { name: 'First page', exact: true });
+  const previous = page.getByRole('button', { name: 'Previous page', exact: true });
+  const next = page.getByRole('button', { name: 'Next page', exact: true });
+  const minimum = page.getByLabel('Start at', { exact: true });
+  const filter = page.getByRole('button', { name: 'Filter', exact: true });
+  const prime = page.getByLabel('Prime value', { exact: true });
+  const original = await prime.inputValue();
+
+  await expect(grid.getByRole('button')).toHaveCount(12);
+  await next.click();
+  await expect(grid.getByRole('button').first()).toHaveText('41');
+  await pageNumber.fill('4');
+  await page.getByRole('button', { name: 'Go', exact: true }).click();
+  await expect(grid.getByRole('button').first()).toHaveText('157');
+  await previous.click();
+  await expect(pageNumber).toHaveValue('3');
+  await first.click();
+  await expect(grid.getByRole('button').first()).toHaveText('2');
+  await expect(previous).toBeDisabled();
+  await expect(first).toBeDisabled();
+
+  await minimum.fill('1000');
+  await filter.click();
+  await expect(grid.getByRole('button').first()).toHaveText('1009');
+  await next.click();
+  await first.click();
+  await expect(grid.getByRole('button').first()).toHaveText('1009');
+  await expect(prime).toHaveValue(original);
+
+  const largest = '18446744073709551557';
+  await minimum.fill(largest);
+  await minimum.press('Enter');
+  await expect(grid.getByRole('button')).toHaveCount(1);
+  await expect(next).toBeDisabled();
+  await pageNumber.fill('2');
+  await pageNumber.press('Enter');
+  await expect(pageNumber).toHaveAccessibleDescription(/beyond the available primes/);
+  const largestChoice = grid.getByRole('button', { name: largest, exact: true });
+  expect(await largestChoice.evaluate(button => button.scrollWidth <= button.clientWidth)).toBe(true);
+  await largestChoice.click();
+  await expect(prime).toHaveValue(largest);
+  await page.getByRole('button', { name: 'Next prime', exact: true }).click();
+  await expect(page.getByText('No further prime in the supported 64-bit range.')).toBeVisible();
+  await prime.fill('9');
+  await expect(page.getByText('No further prime in the supported 64-bit range.')).toHaveCount(0);
+  await prime.press('Escape');
+
+  await minimum.fill('18446744073709551615');
+  await filter.click();
+  await expect(page.getByText('No primes at or above this value.')).toBeVisible();
+  await page.getByRole('button', { name: 'Clear filter', exact: true }).click();
+  await expect(grid.getByRole('button').first()).toHaveText('2');
+  await expect(prime).toHaveValue(largest);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(await page.evaluate(() => innerWidth));
+});
+
+test('shows prime draft errors beside the field and retains the applied prime until a valid edit', async ({ page }) => {
+  await start(page); await controls(page);
+  const prime = page.getByLabel('Prime value', { exact: true });
+  const relation = page.locator('.relation-heading-button').first();
+  await page.getByRole('group', { name: 'Prime number', exact: true }).getByRole('button', { name: '3', exact: true }).click();
+  await prime.fill('9');
+  await expect(prime).toHaveAccessibleDescription(/not prime/);
+  await prime.press('Enter');
+  await expect(relation).toContainText('p 3');
+  await prime.fill('1e9');
+  await expect(prime).toHaveAccessibleDescription(/decimal integer/);
+  await prime.fill('18446744073709551616');
+  await prime.press('Tab');
+  await expect(prime).toHaveAccessibleDescription(/must not exceed/);
+  await expect(relation).toContainText('p 3');
+  await prime.fill('9');
+  await page.getByRole('button', { name: 'Next prime', exact: true }).click();
+  await expect(prime).toHaveValue('11');
+  await expect(prime).toHaveAttribute('aria-invalid', 'false');
+  await prime.fill('17');
+  await prime.press('Tab');
+  await expect(relation).toContainText('p 17');
+});
+
 test('builds a source/transform chain with per-rule animation and large exact primes', async ({ page }) => {
   await start(page); await controls(page);
   const prime = page.getByLabel('Prime value', { exact: true });

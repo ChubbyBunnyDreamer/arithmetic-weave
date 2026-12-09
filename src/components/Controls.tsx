@@ -7,20 +7,26 @@ export function IconButton({ label, children, onClick, disabled, active, classNa
 
 type DraftProps = {
   label: string; value: string; onCommit: (value: string) => void;
-  validate?: (value: string) => string; maxLength?: number; className?: string;
+  validate?: (value: string) => string; validateOnChange?: boolean; maxLength?: number; className?: string;
   inputMode?: 'numeric' | 'decimal'; inputRef?: Ref<HTMLInputElement>;
 };
 
-export function DraftInput({ label, value, onCommit, validate, maxLength, className, inputMode, inputRef }: DraftProps) {
+export function DraftInput({ label, value, onCommit, validate, validateOnChange, maxLength, className, inputMode, inputRef }: DraftProps) {
   const [draft, setDraft] = useState(value);
   const [error, setError] = useState('');
   const errorId = useId();
   useEffect(() => { setDraft(value); setError(''); }, [value]);
 
+  function parse(raw: string) {
+    const text = raw.trim();
+    const next = validate ? validate(text) : text;
+    if (!next) throw new Error(`Enter a ${label.toLowerCase()}.`);
+    return next;
+  }
+
   function apply() {
     try {
-      const next = validate ? validate(draft.trim()) : draft.trim();
-      if (!next) throw new Error(`Enter a ${label.toLowerCase()}.`);
+      const next = parse(draft);
       if (next !== value) onCommit(next);
       setDraft(next);
       setError('');
@@ -29,7 +35,14 @@ export function DraftInput({ label, value, onCommit, validate, maxLength, classN
 
   return <><input ref={inputRef} data-draft="" aria-label={label} className={className} value={draft}
     inputMode={inputMode} maxLength={maxLength} aria-invalid={!!error} aria-describedby={error ? errorId : undefined}
-    onChange={event => { setDraft(event.target.value); setError(''); }} onBlur={apply}
+    onChange={event => {
+      const next = event.target.value;
+      setDraft(next);
+      setError('');
+      if (validateOnChange && next.trim()) {
+        try { parse(next); } catch (reason) { setError((reason as Error).message); }
+      }
+    }} onBlur={apply}
     onKeyDown={event => {
       if (event.nativeEvent.isComposing) return;
       if (event.key === 'Enter') { event.preventDefault(); apply(); }
