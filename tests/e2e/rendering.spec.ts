@@ -258,7 +258,7 @@ test('pans an in-flight animation at 400% and discards obsolete frames on zoom a
   for (let i = 0; i < 7; i++) await page.getByRole('button', { name: 'Zoom in', exact: true }).click();
   await expect(page.getByRole('button', { name: '400%', exact: true })).toBeVisible();
   const host = page.locator('.artboard-host');
-  await expect.poll(() => canvas.evaluate(element => element.getBoundingClientRect().width - element.parentElement!.clientWidth)).toBeCloseTo(40);
+  await expect.poll(() => canvas.evaluate(element => element.getBoundingClientRect().width - element.parentElement!.clientWidth)).toBeCloseTo(64);
   await hold();
   const cancels = await root.getAttribute('data-frame-cancels');
   const left = (await canvas.boundingBox())!.x;

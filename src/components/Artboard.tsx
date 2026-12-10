@@ -15,7 +15,9 @@ const initialView: View = { zoom: 1, x: 0, y: 0 };
 const zoomSettleDelay = 650;
 const minPlaybackInterval = 1000 / 90;
 const defaultDisplayInterval = 1000 / 60;
-const deepZoomMargin = 20;
+const deepZoomMargin = 32;
+const panPreviewInterval = 1000 / 30;
+const panSettleDelay = 90;
 const clampZoom = (zoom: number) => Math.min(4, Math.max(0.5, zoom));
 
 function anchoredView(start: View, factor: number, from: Point, to: Point = from): View {
@@ -31,11 +33,15 @@ export default function Artboard({ project, playing, editing, clock, onError, on
 }) {
   const host = useRef<HTMLDivElement>(null), renderer = useRef<Renderer | null>(null);
   const [size, setSize] = useState<[number, number]>([600, 600]);
-  const [view, setView] = useState(initialView), [rasterZoom, setRasterZoom] = useState(1);
+  const [zoomLevel, setZoomLevel] = useState(1), [rasterZoom, setRasterZoom] = useState(1);
+  const reportedZoom = useRef(1);
   const pendingView = useRef(initialView);
+  const lastPanAt = useRef(-Infinity);
   const viewFrame = useRef(0), zoomIdle = useRef(0);
   const [rendering, setRendering] = useState(true);
   const canvas = useRef<HTMLCanvasElement>(null);
+  const artwork = useRef<SVGSVGElement>(null);
+  const guide = useRef<SVGGElement>(null);
   const paintedCamera = useRef<Camera | null>(null);
   const requestCameraFrame = useRef<(() => void) | null>(null);
   const requestDisplayFrame = useRef<((now: number, interval: number) => void) | null>(null);
@@ -71,12 +77,10 @@ export default function Artboard({ project, playing, editing, clock, onError, on
 
   const fit = Math.max(0.001, Math.min((size[0] - 32) / artWidth, (size[1] - 28) / artHeight));
   const frameX = (size[0] - artWidth * fit) / 2, frameY = (size[1] - artHeight * fit) / 2;
-  const viewport = useMemo((): Camera => ({
-    width: size[0], height: size[1], artWidth, artHeight, scale: fit * view.zoom,
-    x: frameX * view.zoom + (1 - view.zoom) * size[0] / 2 + view.x,
-    y: frameY * view.zoom + (1 - view.zoom) * size[1] / 2 + view.y,
-  }), [size, artWidth, artHeight, fit, frameX, frameY, view]);
-  const activeCamera = useRef({ viewport, zoom: view.zoom });
+  const activeCamera = useRef<{ viewport: Camera; zoom: number }>({
+    viewport: { width: size[0], height: size[1], artWidth, artHeight, scale: fit, x: frameX, y: frameY },
+    zoom: 1,
+  });
   const positionCanvas = useCallback(() => {
     const source = paintedCamera.current, target = canvas.current;
     if (!source || !target) return;
@@ -85,11 +89,26 @@ export default function Artboard({ project, playing, editing, clock, onError, on
     const transform = `translate3d(${camera.x - source.x * ratio}px, ${camera.y - source.y * ratio}px, 0px) scale(${ratio})`;
     if (target.style.transform !== transform) target.style.transform = transform;
   }, []);
-  useLayoutEffect(() => {
+  const applyCamera = useCallback((view: View) => {
+    const [width, height] = size;
+    const viewport: Camera = {
+      width, height, artWidth, artHeight, scale: fit * view.zoom,
+      x: frameX * view.zoom + (1 - view.zoom) * width / 2 + view.x,
+      y: frameY * view.zoom + (1 - view.zoom) * height / 2 + view.y,
+    };
+    const ratio = view.zoom / rasterZoom;
+    if (artwork.current) artwork.current.style.transform =
+      `translate3d(${view.x + (1 - ratio) * width / 2}px, ${view.y + (1 - ratio) * height / 2}px, 0) scale(${ratio})`;
+    guide.current?.setAttribute('transform', `translate(${viewport.x} ${viewport.y}) scale(${viewport.scale})`);
     activeCamera.current = { viewport, zoom: view.zoom };
     positionCanvas();
     requestCameraFrame.current?.();
-  }, [viewport, view.zoom, positionCanvas]);
+  }, [size, artWidth, artHeight, fit, frameX, frameY, rasterZoom, positionCanvas]);
+  const updateCamera = useRef(applyCamera);
+  useLayoutEffect(() => {
+    updateCamera.current = applyCamera;
+    applyCamera(pendingView.current);
+  }, [applyCamera]);
 
   const { layers, seed, background, aspect, motion } = project;
   const twist = motion.twist && motion.amplitude > 0;
@@ -159,7 +178,7 @@ export default function Artboard({ project, playing, editing, clock, onError, on
   const rotating = playing && speed !== 0 && !changesWithTime;
   // At deep zoom, even rotating prebuilt SVG paths can trigger expensive
   // rasterization. The worker reuses the same paths and clips to the viewport.
-  const rasterPlayback = playing && (changesWithTime || (rotating && view.zoom >= 2 && participates.length > 0));
+  const rasterPlayback = playing && (changesWithTime || (rotating && zoomLevel >= 2 && participates.length > 0));
   const frameBudget = useRef<{ recipe: Project; detail: number; resolution: number } | null>(null);
   const sceneQuality = editing ? participates.reduce((quality, layer) => Math.max(quality, layer.detail / 38), 1) : 1;
   const rotationQuality = participates.reduce((quality, layer) => Math.max(quality, layer.detail / 42), 1);
@@ -187,6 +206,7 @@ export default function Artboard({ project, playing, editing, clock, onError, on
     }
     waitingForRotation.current = !!denseRotation;
     let stopped = false, callback = 0, wake = 0, finished = false, nextFrameStart = 0;
+    let lastFrameStart = -Infinity;
     let displayBudget = defaultDisplayInterval;
     let lastAutomatonFrame: number | undefined;
     let lastDrawnCamera: Camera | undefined;
@@ -356,10 +376,13 @@ export default function Artboard({ project, playing, editing, clock, onError, on
     };
     if (rasterPlayback && !discretePlayback) requestDisplayFrame.current = (now, interval) => {
       if (drawing || document.hidden || (rotating && canvasUnavailable.current && finished)) return;
+      const panning = now - lastPanAt.current < panSettleDelay;
+      if (panning && now - lastFrameStart + 0.5 < panPreviewInterval) return;
       if (now + 0.5 < nextFrameStart) return;
       // Start only on display ticks. A late render skips the tick rather than
       // queuing more GPU work or trying to catch up with a burst of frames.
       nextFrameStart = Math.max(nextFrameStart, now - minPlaybackInterval / 2) + minPlaybackInterval;
+      lastFrameStart = now;
       displayBudget = Math.min(defaultDisplayInterval, Math.max(minPlaybackInterval, interval));
       void run();
     };
@@ -379,6 +402,7 @@ export default function Artboard({ project, playing, editing, clock, onError, on
     const previous = pendingView.current;
     if (previous.zoom === next.zoom && previous.x === next.x && previous.y === next.y) return;
     pendingView.current = next;
+    if (previous.zoom === next.zoom) lastPanAt.current = performance.now();
     if (previous.zoom !== next.zoom || zoomIdle.current) {
       // Repaint the SVG once at the final scale. Until then, the compositor moves
       // and scales the existing surface without rasterizing the paths per event.
@@ -390,7 +414,14 @@ export default function Artboard({ project, playing, editing, clock, onError, on
     }
     if (!viewFrame.current) viewFrame.current = requestAnimationFrame(() => {
       viewFrame.current = 0;
-      setView(pendingView.current);
+      const current = pendingView.current;
+      // Move the existing surfaces directly. Only the zoom label and playback
+      // mode need a React update when the scale changes.
+      updateCamera.current(current);
+      if (current.zoom !== reportedZoom.current) {
+        reportedZoom.current = current.zoom;
+        setZoomLevel(current.zoom);
+      }
     });
   }, []);
   useEffect(() => () => {
@@ -461,8 +492,6 @@ export default function Artboard({ project, playing, editing, clock, onError, on
   }, [moveView]);
   const reset = () => moveView(initialView);
   const [width, height] = size;
-  const visualScale = view.zoom / rasterZoom;
-  const cameraTransform = `translate3d(${view.x + (1 - visualScale) * width / 2}px, ${view.y + (1 - visualScale) * height / 2}px, 0) scale(${visualScale})`;
   return <div className="artboard-shell">
     <div ref={host} className="artboard-host" onDoubleClick={e => { if (!(e.target as Element).closest('button')) reset(); }}
       onPointerDown={e => {
@@ -476,7 +505,7 @@ export default function Artboard({ project, playing, editing, clock, onError, on
         moveView({ ...active.view, x: active.view.x + e.clientX - active.start.x, y: active.view.y + e.clientY - active.start.y });
       }} onLostPointerCapture={e => { if (drag.current?.id === e.pointerId) drag.current = null; }}>
       {(rasterPlayback || showFrame) && <canvas ref={canvas} className="artwork-playback" aria-hidden="true" hidden={!showFrame} />}
-      <svg className="artwork" xmlns="http://www.w3.org/2000/svg" viewBox={`${width / 2 - width / (2 * rasterZoom)} ${height / 2 - height / (2 * rasterZoom)} ${width / rasterZoom} ${height / rasterZoom}`} role="img" aria-label={`${project.name}, a generative arithmetic composition`} style={{ width, height, transform: cameraTransform }}>
+      <svg ref={artwork} className="artwork" xmlns="http://www.w3.org/2000/svg" viewBox={`${width / 2 - width / (2 * rasterZoom)} ${height / 2 - height / (2 * rasterZoom)} ${width / rasterZoom} ${height / rasterZoom}`} role="img" aria-label={`${project.name}, a generative arithmetic composition`} style={{ width, height }}>
         <g transform={`translate(${frameX} ${frameY}) scale(${fit})`}>
           <g visibility={showFrame ? 'hidden' : undefined}>
             <rect width={artWidth} height={artHeight} fill={project.background} />
@@ -485,7 +514,7 @@ export default function Artboard({ project, playing, editing, clock, onError, on
         </g>
       </svg>
       <svg className="artboard-guide" aria-hidden="true" viewBox={`0 0 ${width} ${height}`} style={{ width, height }}>
-        <g transform={`translate(${viewport.x} ${viewport.y}) scale(${viewport.scale})`}>
+        <g ref={guide}>
           <rect className="export-frame-guide" x={0} y={0} width={artWidth} height={artHeight} fill="none" stroke="#b9cba3" strokeOpacity={0.24} strokeWidth={1} strokeDasharray="5 5" vectorEffect="non-scaling-stroke" pointerEvents="none" />
         </g>
       </svg>
@@ -494,6 +523,6 @@ export default function Artboard({ project, playing, editing, clock, onError, on
         ? 'No marks at this generation. Try another generation or lower the cutout threshold.'
         : 'Add an enabled source to start weaving.'}</span>}
     </div>
-    <div className="canvas-tools"><IconButton label="Zoom out" onClick={() => zoom(1 / 1.2)}><Minus size={15} /></IconButton><button className="zoom-value" onClick={reset} title="Reset view">{Math.round(view.zoom * 100)}%</button><IconButton label="Zoom in" onClick={() => zoom(1.2)}><Plus size={15} /></IconButton><span className="tool-divider" /><IconButton label="Fit artwork" onClick={reset}><Focus size={17} /></IconButton><IconButton label="Toggle fullscreen" onClick={() => { if (document.fullscreenElement) void document.exitFullscreen().catch(() => onError('Fullscreen is unavailable.')); else void host.current?.parentElement?.requestFullscreen?.().catch(() => onError('Fullscreen is unavailable in this browser.')); }}><Expand size={16} /></IconButton></div>
+    <div className="canvas-tools"><IconButton label="Zoom out" onClick={() => zoom(1 / 1.2)}><Minus size={15} /></IconButton><button className="zoom-value" onClick={reset} title="Reset view">{Math.round(zoomLevel * 100)}%</button><IconButton label="Zoom in" onClick={() => zoom(1.2)}><Plus size={15} /></IconButton><span className="tool-divider" /><IconButton label="Fit artwork" onClick={reset}><Focus size={17} /></IconButton><IconButton label="Toggle fullscreen" onClick={() => { if (document.fullscreenElement) void document.exitFullscreen().catch(() => onError('Fullscreen is unavailable.')); else void host.current?.parentElement?.requestFullscreen?.().catch(() => onError('Fullscreen is unavailable in this browser.')); }}><Expand size={16} /></IconButton></div>
   </div>;
 }
