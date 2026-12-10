@@ -204,7 +204,7 @@ test('rotation-only playback moves the artwork without requesting new geometry e
   await expect(group.locator('path').first()).toBeVisible();
 });
 
-test('discards superseded worker frames on zoom and pause, then restores full SVG detail', async ({ page }) => {
+test('pans an in-flight animation at 400% and discards obsolete frames on zoom and pause', async ({ page }) => {
   await page.addInitScript(() => {
     const NativeWorker = window.Worker;
     window.Worker = class extends NativeWorker {
@@ -220,6 +220,13 @@ test('discards superseded worker frames on zoom and pause, then restores full SV
             root.dataset.lateBitmapClosed = String(bitmap.width === 0);
           }, { once: true });
         });
+      }
+      postMessage(message: any, ...args: any[]) {
+        if (message?.type === 'cancel') {
+          const root = document.documentElement;
+          root.dataset.frameCancels = String(Number(root.dataset.frameCancels ?? 0) + 1);
+        }
+        return Reflect.apply(NativeWorker.prototype.postMessage, this, [message, ...args]);
       }
     };
   });
@@ -247,6 +254,24 @@ test('discards superseded worker frames on zoom and pause, then restores full SV
   await expect(page.getByRole('button', { name: '120%', exact: true })).toBeVisible();
   await release();
   await expect(canvas).toBeVisible();
+
+  for (let i = 0; i < 7; i++) await page.getByRole('button', { name: 'Zoom in', exact: true }).click();
+  await expect(page.getByRole('button', { name: '400%', exact: true })).toBeVisible();
+  const host = page.locator('.artboard-host');
+  await expect.poll(() => canvas.evaluate(element => element.getBoundingClientRect().width - element.parentElement!.clientWidth)).toBeCloseTo(40);
+  await hold();
+  const cancels = await root.getAttribute('data-frame-cancels');
+  const left = (await canvas.boundingBox())!.x;
+  const area = (await host.boundingBox())!, x = area.x + area.width / 2, y = area.y + area.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 16, y, { steps: 4 });
+  await page.mouse.up();
+  await expect.poll(async () => (await canvas.boundingBox())!.x - left).toBeCloseTo(16);
+  await expect(root).toHaveAttribute('data-frame-cancels', cancels!);
+  await root.dispatchEvent('release-frame');
+  await expect(root).toHaveAttribute('data-late-bitmap-closed', 'false');
+
   await hold();
   await page.getByRole('button', { name: 'Pause animation', exact: true }).click();
   await expect(canvas).toBeHidden();
@@ -254,6 +279,84 @@ test('discards superseded worker frames on zoom and pause, then restores full SV
   expect(await curveCount()).toBe(fullCurves);
   await release();
   await expect(canvas).toBeHidden();
+});
+
+test('culls offscreen preview strokes within raster antialiasing tolerance', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const renderPath = '/src/lib/render.ts', presetsPath = '/src/lib/presets.ts';
+    const { drawFrame } = await import(renderPath);
+    const { freshPreset } = await import(presetsPath);
+    const project = freshPreset(3); // Orchid Nocturne combines contours and threads.
+    const nativePath = window.Path2D;
+    let segments = 0;
+    window.Path2D = class extends nativePath {
+      bezierCurveTo(...args: Parameters<Path2D['bezierCurveTo']>) {
+        segments++;
+        super.bezierCurveTo(...args);
+      }
+    };
+    const work = { checkpoint: async () => {} };
+    try {
+      const local = { width: 320, height: 240, density: 1, artWidth: 1000, artHeight: 1000, x: -450, y: -640, scale: 1.6 };
+      const time = 1.25;
+      const staticPose = structuredClone(project);
+      const twist = Math.sin(time * project.motion.speed * 0.05) * project.motion.amplitude;
+      for (const layer of staticPose.layers) layer.twist += twist;
+      staticPose.motion.twist = false;
+      const cropped = new OffscreenCanvas(local.width, local.height).getContext('2d')!;
+      const reference = new OffscreenCanvas(local.width, local.height).getContext('2d')!;
+      await drawFrame(cropped, project, local, time, 22, work);
+      const visibleSegments = segments;
+      segments = 0;
+      await drawFrame(reference, staticPose, local, time, 22, work);
+      const smallPixels = cropped.getImageData(0, 0, local.width, local.height).data;
+      const referencePixels = reference.getImageData(0, 0, local.width, local.height).data;
+      let changedChannels = 0, maxDifference = 0;
+      for (let i = 0; i < smallPixels.length; i++) {
+        const difference = Math.abs(smallPixels[i] - referencePixels[i]);
+        if (difference) changedChannels++;
+        maxDifference = Math.max(maxDifference, difference);
+      }
+      return { visibleSegments, fullSegments: segments, changedChannels, maxDifference };
+    } finally { window.Path2D = nativePath; }
+  });
+  expect(result.visibleSegments).toBeGreaterThan(0);
+  expect(result.visibleSegments).toBeLessThan(result.fullSegments / 2);
+  expect(result.changedChannels).toBeLessThan(320 * 240 * 4 * 0.001);
+  expect(result.maxDifference).toBeLessThanOrEqual(8);
+});
+
+test('starts continuous previews on display ticks and caps their raster size', async ({ page }) => {
+  await page.addInitScript(() => {
+    let onDisplayTick = false;
+    const request = window.requestAnimationFrame.bind(window);
+    window.requestAnimationFrame = callback => request(timestamp => {
+      onDisplayTick = true;
+      try { callback(timestamp); } finally { onDisplayTick = false; }
+    });
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (message, ...args: any[]) {
+      if (message?.type === 'frame') {
+        const stats = document.documentElement.dataset;
+        const { width, height, density } = message.viewport;
+        stats.rasterRequests = String(Number(stats.rasterRequests ?? 0) + 1);
+        if (!onDisplayTick) stats.unsyncedRequest = 'true';
+        const span = Math.max(width, height) * density;
+        stats.maxRasterSpan = String(Math.max(span, Number(stats.maxRasterSpan ?? 0)));
+      }
+      return Reflect.apply(post, this, [message, ...args]);
+    };
+  });
+  await page.goto('/');
+  await page.locator('.artwork path').first().waitFor();
+  for (let i = 0; i < 8; i++) await page.getByRole('button', { name: 'Zoom in', exact: true }).click();
+  await expect(page.getByRole('button', { name: '400%', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Play animation', exact: true }).click();
+  const root = page.locator('html');
+  await expect.poll(async () => Number(await root.getAttribute('data-raster-requests'))).toBeGreaterThan(12);
+  expect(await root.getAttribute('data-unsynced-request')).toBeNull();
+  expect(Number(await root.getAttribute('data-max-raster-span'))).toBeLessThanOrEqual(640.01);
 });
 
 test('animates the SVG preview if the worker has no canvas support', async ({ page }) => {

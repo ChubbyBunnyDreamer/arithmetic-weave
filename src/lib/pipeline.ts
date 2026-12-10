@@ -38,6 +38,51 @@ export function sample(field: ScalarField, u: number, v: number, wrap = false) {
   return top * (1 - b) + bottom * b;
 }
 
+const diagonalGrids = new Map<number, { coordinates: number[]; indices: Uint16Array }>();
+function diagonalGrid(size: number) {
+  const previous = diagonalGrids.get(size);
+  if (previous) return previous;
+  const coordinates: number[] = [], indices = new Uint16Array(size * size);
+  const known = new Map<number, number>();
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    // Preserve the original floating-point sum at each cell.
+    const coordinate = x / (size - 1) + y / (size - 1);
+    let index = known.get(coordinate);
+    if (index === undefined) {
+      index = coordinates.length;
+      known.set(coordinate, index);
+      coordinates.push(coordinate);
+    }
+    indices[y * size + x] = index;
+  }
+  if (diagonalGrids.size >= 8) diagonalGrids.delete(diagonalGrids.keys().next().value!);
+  const grid = { coordinates, indices };
+  diagonalGrids.set(size, grid);
+  return grid;
+}
+
+const twistGrids = new Map<string, { u: Float64Array; v: Float64Array }>();
+async function twistGrid(size: number, amount: number, work: Work) {
+  const key = `${size}:${amount}`;
+  const previous = twistGrids.get(key);
+  if (previous) return previous;
+  const u = new Float64Array(size * size), v = new Float64Array(size * size);
+  for (let j = 0; j < size; j++) {
+    if (j % 16 === 0) await work.checkpoint();
+    const y = j / (size - 1) - 0.5;
+    for (let i = 0; i < size; i++) {
+      const x = i / (size - 1) - 0.5, angle = amount * Math.hypot(x, y) * 3;
+      const index = j * size + i, cos = Math.cos(angle), sin = Math.sin(angle);
+      u[index] = 0.5 + x * cos - y * sin;
+      v[index] = 0.5 + x * sin + y * cos;
+    }
+  }
+  if (twistGrids.size >= 8) twistGrids.delete(twistGrids.keys().next().value!);
+  const grid = { u, v };
+  twistGrids.set(key, grid);
+  return grid;
+}
+
 async function sourceField(r: SourceRelation, size: number, seed: number, time: number, work: Work): Promise<ScalarField> {
   if (r.source === 'automaton') {
     const generation = automatonGeneration(time);
@@ -54,10 +99,29 @@ async function sourceField(r: SourceRelation, size: number, seed: number, time: 
   const key = varying ? '' : JSON.stringify(['source', size, r.source, r.prime, r.mode, r.offset, r.step, r.axis, r.wave,
     continuous ? frequency : 0, continuous ? phase : 0, r.source === 'noise' ? seed : 0]);
   const found = key && cached(key); if (found) return found;
-  const values = new Float32Array(size * size), p = BigInt(r.prime), offset = BigInt(r.offset), step = BigInt(r.step);
+  const values = new Float32Array(size * size);
+  if (r.source === 'wave') {
+    const wave = r.wave === 'sine' ? Math.sin : Math.cos;
+    const waveAt = (coordinate: number) => (1 + wave(2 * Math.PI * (frequency * coordinate + phase))) / 2;
+    if (r.axis === 'sum') {
+      const { coordinates, indices } = diagonalGrid(size);
+      const samples = Float32Array.from(coordinates, waveAt);
+      for (let at = 0; at < values.length; at++) values[at] = samples[indices[at]];
+    } else {
+      const samples = Float32Array.from({ length: size }, (_, i) => waveAt(i / (size - 1)));
+      for (let row = 0; row < size; row++) {
+        if (r.axis === 'x') values.set(samples, row * size);
+        else values.fill(samples[row], row * size, (row + 1) * size);
+      }
+    }
+    await work.checkpoint(`Computing ${r.name}`);
+    const field = { values, size };
+    if (key) remember(key, field);
+    return field;
+  }
+  const p = BigInt(r.prime), offset = BigInt(r.offset), step = BigInt(r.step);
   const raw: bigint[] = []; let max = 1n;
   const domain = continuous ? [] : Array.from({ length: 2 * size - 1 }, (_, index) => offset + step * BigInt(index));
-  const wave = r.wave === 'sine' ? Math.sin : Math.cos;
   // A row recurrence tracks units and p-exponents separately, including zero residues.
   // Its cost depends on grid detail, not the magnitude of p or the domain offset.
   const inverses = r.source === 'binomial' && r.axis === 'y' && r.mode === 'residue'
@@ -67,11 +131,6 @@ async function sourceField(r: SourceRelation, size: number, seed: number, time: 
     const domainY = domain[j]; let unit = 1n, exponent = 0n;
     for (let i = 0; i < size; i++) {
       const at = j * size + i;
-      if (r.source === 'wave') {
-        const u = i / (size - 1), v = j / (size - 1);
-        const coordinate = r.axis === 'x' ? u : r.axis === 'sum' ? u + v : v;
-        values[at] = (1 + wave(2 * Math.PI * (frequency * coordinate + phase))) / 2; continue;
-      }
       if (r.source === 'noise') { values[at] = smoothNoise((r.axis === 'y' ? 0 : i / (size - 1) * frequency) + phase, (r.axis === 'x' ? 0 : j / (size - 1) * frequency) + phase * 0.73, seed); continue; }
       const n = domain[r.axis === 'x' ? i : r.axis === 'sum' ? i + j : j];
       let value = 0n;
@@ -94,7 +153,7 @@ async function sourceField(r: SourceRelation, size: number, seed: number, time: 
       raw[at] = value; if (value > max) max = value;
     }
   }
-  if (r.source !== 'wave' && r.source !== 'noise') {
+  if (r.source !== 'noise') {
     const denominator = (r.source === 'binomial' || r.source === 'integer') && r.mode === 'residue' ? p - 1n : max;
     for (let i = 0; i < values.length; i++) values[i] = fraction(raw[i], denominator);
   }
@@ -144,6 +203,7 @@ export async function evaluatePipeline(relations: Relation[], size: number, seed
       if (!field) { notices[r.id] = 'Add an enabled source above this transform.'; continue; }
       if (found) { field = found; continue; }
       const previous: ScalarField = field, values = new Float32Array(size * size), amount = animatedParameter(r, 'value', time), secondary = animatedParameter(r, 'secondary', time);
+      const coordinates = r.transform === 'twist' && !isAnimated(r.animations.value) ? await twistGrid(size, amount, work) : undefined;
       for (let j = 0; j < size; j++) {
         if (j % 16 === 0) await work.checkpoint();
         for (let i = 0; i < size; i++) {
@@ -158,7 +218,13 @@ export async function evaluatePipeline(relations: Relation[], size: number, seed
             case 'scale': u = (u - 0.5) / amount + 0.5; v = (v - 0.5) / amount + 0.5; break;
             case 'mirror': if (amount) { u = 1 - Math.abs(2 * u - 1); v = 1 - Math.abs(2 * v - 1); } break;
             case 'repeat': u *= amount; v *= amount; wrap = true; break;
-            case 'twist': { const x = u - 0.5, y = v - 0.5, angle = amount * Math.hypot(x, y) * 3; u = 0.5 + x * Math.cos(angle) - y * Math.sin(angle); v = 0.5 + x * Math.sin(angle) + y * Math.cos(angle); break; }
+            case 'twist': {
+              if (coordinates) { u = coordinates.u[k]; v = coordinates.v[k]; break; }
+              const x = u - 0.5, y = v - 0.5, angle = amount * Math.hypot(x, y) * 3;
+              u = 0.5 + x * Math.cos(angle) - y * Math.sin(angle);
+              v = 0.5 + x * Math.sin(angle) + y * Math.cos(angle);
+              break;
+            }
           }
           values[k] = sample(previous, u, v, wrap);
         }

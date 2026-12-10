@@ -2,10 +2,17 @@ import type { FrameRequest, RenderRequest, RenderResponse } from '../render.work
 import { buildScene, type FrameViewport, type VectorScene } from './render';
 import { svgDocument, rasterizeSVG } from './svg';
 const abort = () => new DOMException('Render cancelled', 'AbortError');
+type PendingRender = {
+  request: RenderRequest | FrameRequest;
+  resolve: (value: RenderResponse) => void;
+  reject: (error: Error) => void;
+  progress?: (message: string) => void;
+  acceptsFrame?: () => boolean;
+};
 
 export class Renderer {
   private worker: Worker | null = null;
-  private pending = new Map<number, { request: RenderRequest | FrameRequest; resolve: (v: RenderResponse) => void; reject: (e: Error) => void; progress?: (message: string) => void }>();
+  private pending = new Map<number, PendingRender>();
   private nextId = 0;
   private frameProject?: RenderRequest['project'];
   constructor() {
@@ -16,6 +23,11 @@ export class Renderer {
         if (!task) { data.frame?.bitmap.close(); return; }
         if (data.progress) { task.progress?.(data.progress); return; }
         this.pending.delete(data.id);
+        if (data.frame && task.acceptsFrame?.() === false) {
+          data.frame.bitmap.close();
+          task.reject(abort());
+          return;
+        }
         if (data.error) task.reject(new Error(data.error));
         else if (data.cancelled) task.reject(abort());
         else if (data.fallback && task.request.type !== 'frame') this.fallback(task.request, task.progress, data.scene, data.blob).then(task.resolve, task.reject);
@@ -37,16 +49,16 @@ export class Renderer {
     if (!this.worker) return this.fallback(full, progress);
     return this.request(full, progress);
   }
-  async drawFrame(project: RenderRequest['project'], viewport: FrameViewport, time: number, detail: number) {
+  async drawFrame(project: RenderRequest['project'], viewport: FrameViewport, time: number, detail: number, acceptsFrame?: () => boolean) {
     if (!this.worker) return;
     const request: FrameRequest = { id: ++this.nextId, type: 'frame', viewport, time, detail };
     if (this.frameProject !== project) request.project = project;
     this.frameProject = project;
-    return (await this.request(request)).frame;
+    return (await this.request(request, undefined, acceptsFrame)).frame;
   }
-  private request(request: RenderRequest | FrameRequest, progress?: (message: string) => void): Promise<RenderResponse> {
+  private request(request: RenderRequest | FrameRequest, progress?: (message: string) => void, acceptsFrame?: () => boolean): Promise<RenderResponse> {
     return new Promise((resolve, reject) => {
-      this.pending.set(request.id, { request, resolve, reject, progress });
+      this.pending.set(request.id, { request, resolve, reject, progress, acceptsFrame });
       try { this.worker!.postMessage(request); }
       catch (error) { this.pending.delete(request.id); reject(error); }
     });

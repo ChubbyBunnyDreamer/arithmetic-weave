@@ -8,9 +8,11 @@ export type Paint = { d: string; color: string; stroke: boolean; width: number }
 export type SceneLayer = { id: string; name: string; rotation: number; scale: number; opacity: number; blend: Layer['blend']; paths: Paint[] };
 export type VectorScene = { layers: SceneLayer[]; notices: Record<string, string>; empty: boolean };
 type GeometryPath = Pick<Path2D, 'moveTo' | 'lineTo' | 'bezierCurveTo' | 'closePath'>;
+type Bounds = { left: number; top: number; right: number; bottom: number };
 type Drawing<P extends GeometryPath> = {
   path: () => P;
   paint: (path: P, color: string, width: number) => void;
+  clip?: Bounds;
 };
 
 const asciiZero = '0'.charCodeAt(0), asciiMinus = '-'.charCodeAt(0);
@@ -85,6 +87,25 @@ class VectorPath implements GeometryPath {
 export type RenderOptions = { time?: number; quality?: number; transparent?: boolean };
 const TAU = Math.PI * 2;
 const clamp = (v: number) => Math.max(0, Math.min(1, v));
+
+function gapOutside(clip: Bounds, left: number, top: number, right: number, bottom: number) {
+  return Math.max(clip.left - right, clip.top - bottom, left - clip.right, top - clip.bottom);
+}
+
+function strokeOutside(points: Point[], clip: Bounds) {
+  let [left, top] = points[0];
+  let right = left, bottom = top, maxSpanSquared = 0;
+  for (let i = 1; i < points.length; i++) {
+    const [x, y] = points[i];
+    left = Math.min(left, x); top = Math.min(top, y);
+    right = Math.max(right, x); bottom = Math.max(bottom, y);
+    const dx = x - points[i - 1][0], dy = y - points[i - 1][1];
+    maxSpanSquared = Math.max(maxSpanSquared, dx * dx + dy * dy);
+  }
+  const gap = gapOutside(clip, left, top, right, bottom);
+  // The handles extend by at most half the distance between adjacent samples.
+  return gap > 0 && 4 * gap * gap > maxSpanSquared;
+}
 
 function smoothSegment(path: GeometryPath, points: Point[], index: number, closed: boolean) {
   const start = points[index], end = points[index + 1];
@@ -169,7 +190,14 @@ async function drawThreads<P extends GeometryPath>(ctx: Drawing<P>, l: Layer, fi
       if (value < l.threshold) continue;
       const color = Math.min(palette.length - 1, Math.floor(value * (palette.length - 1)));
       const path = paths[color] ??= ctx.path();
-      path.moveTo(...points[i]); smoothSegment(path, points, i, closed);
+      const start = points[i], end = points[i + 1];
+      if (ctx.clip) {
+        const gap = gapOutside(ctx.clip, Math.min(start[0], end[0]), Math.min(start[1], end[1]),
+          Math.max(start[0], end[0]), Math.max(start[1], end[1]));
+        const dx = end[0] - start[0], dy = end[1] - start[1];
+        if (gap > 0 && 4 * gap * gap > dx * dx + dy * dy) continue;
+      }
+      path.moveTo(...start); smoothSegment(path, points, i, closed);
     }
   };
   // The crossing filaments share each sample. Keep the unclosed grid for
@@ -274,6 +302,7 @@ async function drawContours<P extends GeometryPath>(ctx: Drawing<P>, l: Layer, f
       const first = chain[0], last = chain.at(-1)!;
       const closed = first === last || Math.hypot(first[0] - last[0], first[1] - last[1]) < 1e-8;
       if (closed) points[points.length - 1] = points[0];
+      if (ctx.clip && strokeOutside(points, ctx.clip)) continue;
       path.moveTo(...points[0]);
       for (let i = 0; i + 1 < points.length; i++) smoothSegment(path, points, i, closed);
       if (closed) path.closePath();
@@ -330,6 +359,18 @@ type CanvasPaint = { path: Path2D; color: string; width: number };
 const canvasPaths = new WeakMap<Layer, { field: ScalarField; twist: number; count: number; paths: CanvasPaint[] }>();
 const staticFields = new WeakMap<Layer, { seed: number; result: Awaited<ReturnType<typeof evaluatePipeline>> }>();
 
+function layerViewport(view: FrameViewport, unit: number, rotation: number, padding: number): Bounds {
+  const scale = view.scale * unit;
+  const cx = (view.width / 2 - view.x - view.artWidth * view.scale / 2) / scale;
+  const cy = (view.height / 2 - view.y - view.artHeight * view.scale / 2) / scale;
+  const cos = Math.cos(rotation), sin = Math.sin(rotation);
+  const x = cx * cos + cy * sin, y = cy * cos - cx * sin;
+  const halfWidth = view.width / (2 * scale), halfHeight = view.height / (2 * scale);
+  const dx = halfWidth * Math.abs(cos) + halfHeight * Math.abs(sin) + padding;
+  const dy = halfWidth * Math.abs(sin) + halfHeight * Math.abs(cos) + padding;
+  return { left: x - dx, top: y - dy, right: x + dx, bottom: y + dy };
+}
+
 export async function drawFrame(
   ctx: OffscreenCanvasRenderingContext2D, project: Project, viewport: FrameViewport,
   time: number, detail: number, work: Work,
@@ -348,6 +389,8 @@ export async function drawFrame(
 
   const notices: VectorScene['notices'] = {};
   const unit = Math.min(artWidth, artHeight) * 0.61;
+  const cropAnimatedStrokes = project.motion.twist && project.motion.amplitude > 0
+    && Math.min(width, height) < 0.55 * scale * Math.min(artWidth, artHeight);
   let empty = true;
   for (const layer of project.layers) {
     if (!layer.visible || layer.opacity === 0) continue;
@@ -363,22 +406,27 @@ export async function drawFrame(
     if (!layer.relations.some(relation => relation.kind === 'source' && relation.enabled)) continue;
     const { rotation, twist } = layerPose(project, layer, time);
     const count = Math.min(layer.detail, detail);
+    const layerUnit = unit * layer.scale;
+    const clip = cropAnimatedStrokes && layer.style !== 'mosaic'
+      ? layerViewport(viewport, layerUnit, rotation, layer.lineWidth * 0.00075 + 2 / (scale * layerUnit * Math.min(sx, sy)))
+      : undefined;
     const previous = canvasPaths.get(layer);
-    let paths = previous?.field === field && previous.twist === twist && previous.count === count ? previous.paths : undefined;
+    let paths = !clip && previous?.field === field && previous.twist === twist && previous.count === count ? previous.paths : undefined;
     if (!paths) {
       const paints: CanvasPaint[] = [];
       await drawLayer({
         path: () => new Path2D(),
         paint: (path, color, width) => paints.push({ path, color, width }),
+        clip,
       }, layer, field, project.seed, twist, count, work);
       paths = paints;
-      canvasPaths.set(layer, { field, twist, count, paths });
+      if (!clip) canvasPaths.set(layer, { field, twist, count, paths });
     }
 
     ctx.setTransform(scale * sx, 0, 0, scale * sy, x * sx, y * sy);
     ctx.translate(artWidth / 2, artHeight / 2);
     ctx.rotate(rotation);
-    ctx.scale(unit * layer.scale, unit * layer.scale);
+    ctx.scale(layerUnit, layerUnit);
     ctx.globalAlpha = layer.opacity;
     ctx.globalCompositeOperation = layer.blend;
     for (const paint of paths) {

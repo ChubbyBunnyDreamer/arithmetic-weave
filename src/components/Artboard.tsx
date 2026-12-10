@@ -10,8 +10,12 @@ import { IconButton } from './Controls';
 
 type Point = { x: number; y: number };
 type View = Point & { zoom: number };
+type Camera = Omit<FrameViewport, 'density'>;
 const initialView: View = { zoom: 1, x: 0, y: 0 };
 const zoomSettleDelay = 650;
+const minPlaybackInterval = 1000 / 90;
+const defaultDisplayInterval = 1000 / 60;
+const deepZoomMargin = 20;
 const clampZoom = (zoom: number) => Math.min(4, Math.max(0.5, zoom));
 
 function anchoredView(start: View, factor: number, from: Point, to: Point = from): View {
@@ -32,6 +36,9 @@ export default function Artboard({ project, playing, editing, clock, onError, on
   const viewFrame = useRef(0), zoomIdle = useRef(0);
   const [rendering, setRendering] = useState(true);
   const canvas = useRef<HTMLCanvasElement>(null);
+  const paintedCamera = useRef<Camera | null>(null);
+  const requestCameraFrame = useRef<(() => void) | null>(null);
+  const requestDisplayFrame = useRef<((now: number, interval: number) => void) | null>(null);
   const [showFrame, setShowFrame] = useState(false), [frameEmpty, setFrameEmpty] = useState(false);
   const settled = useRef<{ recipe: Project; time: number; quality: number; scene: VectorScene } | null>(null);
   const rotationPreview = useRef<{ recipe: Project; scene: VectorScene } | null>(null);
@@ -64,11 +71,25 @@ export default function Artboard({ project, playing, editing, clock, onError, on
 
   const fit = Math.max(0.001, Math.min((size[0] - 32) / artWidth, (size[1] - 28) / artHeight));
   const frameX = (size[0] - artWidth * fit) / 2, frameY = (size[1] - artHeight * fit) / 2;
-  const viewport = useMemo((): Omit<FrameViewport, 'density'> => ({
+  const viewport = useMemo((): Camera => ({
     width: size[0], height: size[1], artWidth, artHeight, scale: fit * view.zoom,
     x: frameX * view.zoom + (1 - view.zoom) * size[0] / 2 + view.x,
     y: frameY * view.zoom + (1 - view.zoom) * size[1] / 2 + view.y,
   }), [size, artWidth, artHeight, fit, frameX, frameY, view]);
+  const activeCamera = useRef({ viewport, zoom: view.zoom });
+  const positionCanvas = useCallback(() => {
+    const source = paintedCamera.current, target = canvas.current;
+    if (!source || !target) return;
+    const camera = activeCamera.current.viewport;
+    const ratio = camera.scale / source.scale;
+    const transform = `translate3d(${camera.x - source.x * ratio}px, ${camera.y - source.y * ratio}px, 0px) scale(${ratio})`;
+    if (target.style.transform !== transform) target.style.transform = transform;
+  }, []);
+  useLayoutEffect(() => {
+    activeCamera.current = { viewport, zoom: view.zoom };
+    positionCanvas();
+    requestCameraFrame.current?.();
+  }, [viewport, view.zoom, positionCanvas]);
 
   const { layers, seed, background, aspect, motion } = project;
   const twist = motion.twist && motion.amplitude > 0;
@@ -107,15 +128,18 @@ export default function Artboard({ project, playing, editing, clock, onError, on
         document.removeEventListener('visibilitychange', syncVisibility);
       };
     }
-    let last = performance.now(), notified = last, frame = 0;
+    let last = performance.now(), notified = last, frame = 0, displayInterval = defaultDisplayInterval;
     const tick = (now: number) => {
-      clock.current += Math.max(0, now - last) / 1000;
+      const elapsed = Math.max(0, now - last);
+      clock.current += elapsed / 1000;
       last = now;
+      if (elapsed >= 5 && elapsed <= 20) displayInterval += (elapsed - displayInterval) * 0.125;
       if (speed && !waitingForRotation.current && (!canvas.current || canvasUnavailable.current)) position();
       if (now - notified >= 250) { callbacks.current.onFrame(clock.current); notified = now; }
+      requestDisplayFrame.current?.(now, displayInterval);
       frame = requestAnimationFrame(tick);
     };
-    const resume = () => { last = performance.now(); };
+    const resume = () => { last = performance.now(); displayInterval = defaultDisplayInterval; };
     document.addEventListener('visibilitychange', resume);
     frame = requestAnimationFrame(tick);
     return () => { cancelAnimationFrame(frame); document.removeEventListener('visibilitychange', resume); };
@@ -136,7 +160,6 @@ export default function Artboard({ project, playing, editing, clock, onError, on
   // At deep zoom, even rotating prebuilt SVG paths can trigger expensive
   // rasterization. The worker reuses the same paths and clips to the viewport.
   const rasterPlayback = playing && (changesWithTime || (rotating && view.zoom >= 2 && participates.length > 0));
-  const frameViewport = rasterPlayback ? viewport : null;
   const frameBudget = useRef<{ recipe: Project; detail: number; resolution: number } | null>(null);
   const sceneQuality = editing ? participates.reduce((quality, layer) => Math.max(quality, layer.detail / 38), 1) : 1;
   const rotationQuality = participates.reduce((quality, layer) => Math.max(quality, layer.detail / 42), 1);
@@ -163,8 +186,10 @@ export default function Artboard({ project, playing, editing, clock, onError, on
       return;
     }
     waitingForRotation.current = !!denseRotation;
-    let stopped = false, callback = 0, wake = 0, finished = false;
+    let stopped = false, callback = 0, wake = 0, finished = false, nextFrameStart = 0;
+    let displayBudget = defaultDisplayInterval;
     let lastAutomatonFrame: number | undefined;
+    let lastDrawnCamera: Camera | undefined;
     const publishAutomatonFrame = (time: number) => {
       if (!containsAutomaton) return;
       lastAutomatonFrame = time;
@@ -190,9 +215,10 @@ export default function Artboard({ project, playing, editing, clock, onError, on
 
     let playbackDetail = 0, resolution = 1, cheapFrames = 0, slowFrames = 0;
     let previouslyEmpty: boolean | undefined;
-    const maxDetail = Math.min(discretePlayback ? 128 : 64, participates.reduce((max, layer) => Math.max(max, layer.detail), 16));
-    const minDetail = Math.min(maxDetail, participates.length <= 3 ? 16 : 10);
-    if (frameViewport) {
+    let previousNotices: Record<string, string> | undefined;
+    const maxDetail = Math.min(discretePlayback ? 128 : 48, participates.reduce((max, layer) => Math.max(max, layer.detail), 16));
+    const minDetail = Math.min(maxDetail, discretePlayback ? 16 : 12);
+    if (rasterPlayback) {
       const startDetail = discretePlayback ? Math.min(96, maxDetail)
         : participates.some(layer => layer.style === 'contours' && layer.contours >= 8) ? 20 : 26;
       const initialDetail = Math.max(minDetail, Math.round(startDetail / Math.sqrt(Math.max(1, participates.length / 2))));
@@ -204,14 +230,25 @@ export default function Artboard({ project, playing, editing, clock, onError, on
     const draw = async () => {
       if (stopped) return;
       try {
-        if (!frameViewport) { await renderVector(poseTime, denseRotation ? rotationQuality : sceneQuality); return; }
+        if (!rasterPlayback) { await renderVector(poseTime, denseRotation ? rotationQuality : sceneQuality); return; }
         if (document.hidden) return;
+        const { viewport: requested, zoom } = activeCamera.current;
+        const now = performance.now();
         const time = discretePlayback ? automatonGeneration(readDiscreteClock()) / AUTOMATON_GENERATIONS_PER_SECOND : clock.current;
-        if (discretePlayback && time === lastAutomatonFrame) return;
+        if (discretePlayback && time === lastAutomatonFrame && requested === lastDrawnCamera) return;
         if (!canvasUnavailable.current) {
-          const start = performance.now();
-          const density = Math.min(window.devicePixelRatio || 1, 960 / Math.max(frameViewport.width, frameViewport.height)) * resolution;
-          const frame = await engine.drawFrame(frameRecipe, { ...frameViewport, density }, time, playbackDetail);
+          // A little extra coverage lets the last bitmap follow a drag without exposing its edge.
+          const margin = zoom >= 2 ? deepZoomMargin : 0;
+          const frameCamera: Camera = {
+            ...requested, width: requested.width + 2 * margin, height: requested.height + 2 * margin,
+            x: requested.x + margin, y: requested.y + margin,
+          };
+          const pixelSpan = discretePlayback ? 960 : 640;
+          const density = Math.min(window.devicePixelRatio || 1, pixelSpan / Math.max(frameCamera.width, frameCamera.height)) * resolution;
+          const frame = await engine.drawFrame(frameRecipe, { ...frameCamera, density }, time, playbackDetail, () => {
+            const current = activeCamera.current.viewport;
+            return current.width === requested.width && current.height === requested.height && current.scale === requested.scale;
+          });
           if (stopped || document.hidden) { frame?.bitmap.close(); return; }
           if (frame && canvas.current) {
             const target = canvas.current, { bitmap } = frame;
@@ -229,19 +266,32 @@ export default function Artboard({ project, playing, editing, clock, onError, on
               bitmap.close();
             }
             if (!canvasUnavailable.current) {
+              const previous = paintedCamera.current;
+              if (!finished || previous?.width !== frameCamera.width) target.style.width = `${frameCamera.width}px`;
+              if (!finished || previous?.height !== frameCamera.height) target.style.height = `${frameCamera.height}px`;
+              paintedCamera.current = frameCamera;
+              lastDrawnCamera = requested;
+              positionCanvas();
               if (!finished) { setShowFrame(true); setRendering(false); finished = true; }
               if (previouslyEmpty !== frame.empty) setFrameEmpty(frame.empty);
               previouslyEmpty = frame.empty;
-              callbacks.current.onNotices?.(frame.notices);
+              const noticeKeys = Object.keys(frame.notices);
+              if (!previousNotices || noticeKeys.length !== Object.keys(previousNotices).length ||
+                  noticeKeys.some(key => previousNotices?.[key] !== frame.notices[key])) {
+                previousNotices = frame.notices;
+                callbacks.current.onNotices?.(frame.notices);
+              }
               publishAutomatonFrame(time);
-              const cost = performance.now() - start;
-              slowFrames = cost > (discretePlayback ? 140 : 14) ? slowFrames + 1 : 0;
-              cheapFrames = cost < (discretePlayback ? 75 : 9) ? cheapFrames + 1 : 0;
-              if (slowFrames >= 3) {
+              const cost = performance.now() - now;
+              const slow = discretePlayback ? 140 : displayBudget * 0.68;
+              const fast = discretePlayback ? 75 : displayBudget * 0.4;
+              slowFrames = cost > slow ? slowFrames + 1 : Math.max(0, slowFrames - 1);
+              cheapFrames = cost < fast ? cheapFrames + 1 : 0;
+              if (slowFrames >= 4) {
                 if (playbackDetail > minDetail) playbackDetail = Math.max(minDetail, Math.floor(playbackDetail * 0.82));
-                else resolution = Math.max(0.45, resolution * 0.8);
+                else resolution = Math.max(0.38, resolution * 0.86);
                 slowFrames = 0;
-              } else if (cheapFrames >= 45) {
+              } else if (cheapFrames >= (discretePlayback ? 45 : 120)) {
                 if (resolution < 1) resolution = Math.min(1, resolution * 1.15);
                 else playbackDetail = Math.min(maxDetail, playbackDetail + 2);
                 cheapFrames = 0;
@@ -254,6 +304,7 @@ export default function Artboard({ project, playing, editing, clock, onError, on
         }
         const detail = participates.reduce((quality, layer) => Math.max(quality, layer.detail / playbackDetail), 1);
         await renderVector(time, detail);
+        lastDrawnCamera = requested;
       } catch (error) {
         if (!stopped && !(error instanceof Error && error.name === 'AbortError')) {
           callbacks.current.onError(error instanceof Error ? error.message : 'Preview failed.');
@@ -267,6 +318,8 @@ export default function Artboard({ project, playing, editing, clock, onError, on
       clearTimeout(timer);
       clearTimeout(wake);
       cancelAnimationFrame(callback);
+      requestCameraFrame.current = null;
+      requestDisplayFrame.current = null;
       document.removeEventListener('visibilitychange', resume);
       engine?.cancel();
     }
@@ -277,17 +330,13 @@ export default function Artboard({ project, playing, editing, clock, onError, on
         return;
       }
       // An in-flight frame will schedule its successor when it completes.
-      if (!drawing) schedule();
+      if (!drawing && discretePlayback) scheduleGeneration();
     }
-    function schedule() {
-      if (!discretePlayback) {
-        callback = requestAnimationFrame(run);
-        return;
-      }
+    function scheduleGeneration() {
       const time = readDiscreteClock();
       const generation = automatonGeneration(time);
       const displayedTime = generation / AUTOMATON_GENERATIONS_PER_SECOND;
-      if (lastAutomatonFrame !== displayedTime) {
+      if (lastAutomatonFrame !== displayedTime || lastDrawnCamera !== activeCamera.current.viewport) {
         callback = requestAnimationFrame(run);
       } else if (generation < LAST_AUTOMATON_GENERATION) {
         const nextTime = (generation + 1) / AUTOMATON_GENERATIONS_PER_SECOND;
@@ -300,16 +349,31 @@ export default function Artboard({ project, playing, editing, clock, onError, on
       drawing = true;
       try { await draw(); } finally {
         drawing = false;
-        if (!stopped && rasterPlayback && (!rotating || !canvasUnavailable.current) && !document.hidden) {
-          schedule();
+        if (!stopped && rasterPlayback && discretePlayback && !document.hidden) {
+          scheduleGeneration();
         }
       }
     };
+    if (rasterPlayback && !discretePlayback) requestDisplayFrame.current = (now, interval) => {
+      if (drawing || document.hidden || (rotating && canvasUnavailable.current && finished)) return;
+      if (now + 0.5 < nextFrameStart) return;
+      // Start only on display ticks. A late render skips the tick rather than
+      // queuing more GPU work or trying to catch up with a burst of frames.
+      nextFrameStart = Math.max(nextFrameStart, now - minPlaybackInterval / 2) + minPlaybackInterval;
+      displayBudget = Math.min(defaultDisplayInterval, Math.max(minPlaybackInterval, interval));
+      void run();
+    };
+    if (rasterPlayback && discretePlayback) requestCameraFrame.current = () => {
+      if (drawing || document.hidden) return;
+      clearTimeout(wake);
+      cancelAnimationFrame(callback);
+      callback = requestAnimationFrame(run);
+    };
     if (rasterPlayback) document.addEventListener('visibilitychange', resume);
-    if (rasterPlayback || denseRotation) void run();
-    else callback = requestAnimationFrame(run);
+    if ((rasterPlayback && discretePlayback) || denseRotation) void run();
+    else if (!rasterPlayback) callback = requestAnimationFrame(run);
     return stop;
-  }, [recipe, frameRecipe, poseTime, sceneQuality, rotating, rotationQuality, rasterPlayback, frameViewport, participates, containsAutomaton, discretePlayback, artWidth, artHeight, clock, readDiscreteClock]);
+  }, [recipe, frameRecipe, poseTime, sceneQuality, rotating, rotationQuality, rasterPlayback, participates, containsAutomaton, discretePlayback, artWidth, artHeight, clock, readDiscreteClock, positionCanvas]);
 
   const moveView = useCallback((next: View) => {
     const previous = pendingView.current;

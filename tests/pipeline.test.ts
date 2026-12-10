@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { isPrime, MAX_UINT64, nextPrime, primePage, primeValue } from '../src/lib/primes';
 import { bigBinomialResidue, bigBinomialValuation, bigFactorialValuation } from '../src/lib/math';
 import { createSource, createTransform, type Relation } from '../src/lib/relations';
-import { combineValue, evaluatePipeline } from '../src/lib/pipeline';
+import { combineValue, evaluatePipeline, sample } from '../src/lib/pipeline';
 import { buildScene } from '../src/lib/render';
 import { svgDocument } from '../src/lib/svg';
 import { freshPreset } from '../src/lib/presets';
@@ -63,6 +63,24 @@ describe('ordered relations', () => {
     const source = { ...createSource('wave', 'moving'), animations: { phase: { enabled: true, amplitude: 0.5, period: 8, phase: 0 } } }, copy = structuredClone(source);
     const first = await evaluatePipeline([source], 32, 1, 0), later = await evaluatePipeline([source], 32, 1, 2), repeat = await evaluatePipeline([source], 32, 1, 2);
     expect(first.field.values).not.toEqual(later.field.values); expect(repeat.field.values).toEqual(later.field.values); expect(source).toEqual(copy);
+  });
+  it('reuses wave and twist coordinates while preserving each sampled value', async () => {
+    const size = 32;
+    const wave = { ...createSource('wave', 'diagonal'), axis: 'sum' as const, phase: 0.17, frequency: 2.4 };
+    const twist = { ...createTransform('twist', 'warp'), value: -1.7 };
+    for (const phase of [wave.phase, -0.31]) {
+      const { field } = await evaluatePipeline([{ ...wave, phase }], size, 1);
+      const { field: warped } = await evaluatePipeline([{ ...wave, phase }, twist], size, 1);
+      for (let j = 0; j < size; j++) for (let i = 0; i < size; i++) {
+        const u = i / (size - 1), v = j / (size - 1), index = j * size + i;
+        const value = (1 + Math.sin(2 * Math.PI * (wave.frequency * (u + v) + phase))) / 2;
+        expect(field.values[index]).toBe(Math.fround(value));
+        const x = u - 0.5, y = v - 0.5, angle = twist.value * Math.hypot(x, y) * 3;
+        const mappedU = 0.5 + x * Math.cos(angle) - y * Math.sin(angle);
+        const mappedV = 0.5 + x * Math.sin(angle) + y * Math.cos(angle);
+        expect(warped.values[index]).toBe(Math.fround(sample(field, mappedU, mappedV)));
+      }
+    }
   });
   it('evaluates 100 steps and observes cooperative cancellation', async () => {
     const chain: Relation[] = [createSource('wave', 's'), ...Array.from({length: 99}, (_, i) => ({ ...createTransform('invert', `i-${i}`), value: 0.2 }))];
