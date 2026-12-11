@@ -327,9 +327,22 @@ test('culls offscreen preview strokes within raster antialiasing tolerance', asy
   expect(result.maxDifference).toBeLessThanOrEqual(8);
 });
 
-test('starts continuous previews on display ticks and caps their raster size', async ({ page }) => {
+test('caps continuous previews at 400% and slows down after an expensive frame', async ({ page }) => {
+  await page.route(/\/src\/render\.worker\.ts\?.*worker_file/, async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, body: `
+      const send = self.postMessage.bind(self);
+      let frames = 0;
+      self.postMessage = (message, transfer) => {
+        if (message.frame && ++frames === 8) setTimeout(() => send(message, transfer), 60);
+        else send(message, transfer);
+      };
+      ${await response.text()}
+    ` });
+  });
   await page.addInitScript(() => {
     let onDisplayTick = false;
+    let lastRequest = 0;
     const request = window.requestAnimationFrame.bind(window);
     window.requestAnimationFrame = callback => request(timestamp => {
       onDisplayTick = true;
@@ -340,10 +353,18 @@ test('starts continuous previews on display ticks and caps their raster size', a
       if (message?.type === 'frame') {
         const stats = document.documentElement.dataset;
         const { width, height, density } = message.viewport;
-        stats.rasterRequests = String(Number(stats.rasterRequests ?? 0) + 1);
+        const count = Number(stats.rasterRequests ?? 0) + 1;
+        stats.rasterRequests = String(count);
         if (!onDisplayTick) stats.unsyncedRequest = 'true';
         const span = Math.max(width, height) * density;
         stats.maxRasterSpan = String(Math.max(span, Number(stats.maxRasterSpan ?? 0)));
+        const now = performance.now();
+        if (count > 1) {
+          const gap = now - lastRequest;
+          stats.minFrameGap = String(Math.min(gap, Number(stats.minFrameGap ?? Infinity)));
+          if (count === 9) stats.slowFrameGap = String(gap);
+        }
+        lastRequest = now;
       }
       return Reflect.apply(post, this, [message, ...args]);
     };
@@ -357,6 +378,8 @@ test('starts continuous previews on display ticks and caps their raster size', a
   await expect.poll(async () => Number(await root.getAttribute('data-raster-requests'))).toBeGreaterThan(12);
   expect(await root.getAttribute('data-unsynced-request')).toBeNull();
   expect(Number(await root.getAttribute('data-max-raster-span'))).toBeLessThanOrEqual(640.01);
+  expect(Number(await root.getAttribute('data-min-frame-gap'))).toBeGreaterThanOrEqual(32);
+  expect(Number(await root.getAttribute('data-slow-frame-gap'))).toBeGreaterThanOrEqual(225);
 });
 
 test('animates the SVG preview if the worker has no canvas support', async ({ page }) => {

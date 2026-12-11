@@ -13,11 +13,9 @@ type View = Point & { zoom: number };
 type Camera = Omit<FrameViewport, 'density'>;
 const initialView: View = { zoom: 1, x: 0, y: 0 };
 const zoomSettleDelay = 650;
-const minPlaybackInterval = 1000 / 90;
-const defaultDisplayInterval = 1000 / 60;
+const playbackInterval = 1000 / 30;
+const playbackWorkFraction = 0.25;
 const deepZoomMargin = 32;
-const panPreviewInterval = 1000 / 30;
-const panSettleDelay = 90;
 const clampZoom = (zoom: number) => Math.min(4, Math.max(0.5, zoom));
 
 function anchoredView(start: View, factor: number, from: Point, to: Point = from): View {
@@ -36,7 +34,6 @@ export default function Artboard({ project, playing, editing, clock, onError, on
   const [zoomLevel, setZoomLevel] = useState(1), [rasterZoom, setRasterZoom] = useState(1);
   const reportedZoom = useRef(1);
   const pendingView = useRef(initialView);
-  const lastPanAt = useRef(-Infinity);
   const viewFrame = useRef(0), zoomIdle = useRef(0);
   const [rendering, setRendering] = useState(true);
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -44,7 +41,7 @@ export default function Artboard({ project, playing, editing, clock, onError, on
   const guide = useRef<SVGGElement>(null);
   const paintedCamera = useRef<Camera | null>(null);
   const requestCameraFrame = useRef<(() => void) | null>(null);
-  const requestDisplayFrame = useRef<((now: number, interval: number) => void) | null>(null);
+  const requestDisplayFrame = useRef<(() => void) | null>(null);
   const [showFrame, setShowFrame] = useState(false), [frameEmpty, setFrameEmpty] = useState(false);
   const settled = useRef<{ recipe: Project; time: number; quality: number; scene: VectorScene } | null>(null);
   const rotationPreview = useRef<{ recipe: Project; scene: VectorScene } | null>(null);
@@ -127,8 +124,7 @@ export default function Artboard({ project, playing, editing, clock, onError, on
   }, [clock]);
 
   useLayoutEffect(() => {
-    // Rotation is common to all layers. Move the SVG group at display cadence
-    // while the worker independently samples any time-dependent geometry.
+    // Rotation is common to all layers. Move the SVG group when playback uses vectors.
     const position = () => rotationGroup.current?.setAttribute('transform',
       `rotate(${(playing ? clock.current : project.motion.time) * speed} ${artWidth / 2} ${artHeight / 2})`);
     position();
@@ -147,18 +143,22 @@ export default function Artboard({ project, playing, editing, clock, onError, on
         document.removeEventListener('visibilitychange', syncVisibility);
       };
     }
-    let last = performance.now(), notified = last, frame = 0, displayInterval = defaultDisplayInterval;
+    let last = performance.now(), notified = last, frame = 0;
+    let lastRotationFrame = -Infinity;
     const tick = (now: number) => {
       const elapsed = Math.max(0, now - last);
       clock.current += elapsed / 1000;
       last = now;
-      if (elapsed >= 5 && elapsed <= 20) displayInterval += (elapsed - displayInterval) * 0.125;
-      if (speed && !waitingForRotation.current && (!canvas.current || canvasUnavailable.current)) position();
+      if (speed && !waitingForRotation.current && (!canvas.current || canvasUnavailable.current)
+        && now - lastRotationFrame + 0.5 >= playbackInterval) {
+        position();
+        lastRotationFrame = now;
+      }
       if (now - notified >= 250) { callbacks.current.onFrame(clock.current); notified = now; }
-      requestDisplayFrame.current?.(now, displayInterval);
+      requestDisplayFrame.current?.();
       frame = requestAnimationFrame(tick);
     };
-    const resume = () => { last = performance.now(); displayInterval = defaultDisplayInterval; };
+    const resume = () => { last = performance.now(); };
     document.addEventListener('visibilitychange', resume);
     frame = requestAnimationFrame(tick);
     return () => { cancelAnimationFrame(frame); document.removeEventListener('visibilitychange', resume); };
@@ -205,9 +205,8 @@ export default function Artboard({ project, playing, editing, clock, onError, on
       return;
     }
     waitingForRotation.current = !!denseRotation;
-    let stopped = false, callback = 0, wake = 0, finished = false, nextFrameStart = 0;
-    let lastFrameStart = -Infinity;
-    let displayBudget = defaultDisplayInterval;
+    let stopped = false, callback = 0, wake = 0, finished = false;
+    let nextFrameAt = 0, visibleSince = 0;
     let lastAutomatonFrame: number | undefined;
     let lastDrawnCamera: Camera | undefined;
     const publishAutomatonFrame = (time: number) => {
@@ -303,8 +302,8 @@ export default function Artboard({ project, playing, editing, clock, onError, on
               }
               publishAutomatonFrame(time);
               const cost = performance.now() - now;
-              const slow = discretePlayback ? 140 : displayBudget * 0.68;
-              const fast = discretePlayback ? 75 : displayBudget * 0.4;
+              const slow = discretePlayback ? 140 : playbackInterval * playbackWorkFraction;
+              const fast = discretePlayback ? 75 : slow * 0.6;
               slowFrames = cost > slow ? slowFrames + 1 : Math.max(0, slowFrames - 1);
               cheapFrames = cost < fast ? cheapFrames + 1 : 0;
               if (slowFrames >= 4) {
@@ -349,6 +348,8 @@ export default function Artboard({ project, playing, editing, clock, onError, on
         cancelAnimationFrame(callback);
         return;
       }
+      visibleSince = performance.now();
+      nextFrameAt = 0;
       // An in-flight frame will schedule its successor when it completes.
       if (!drawing && discretePlayback) scheduleGeneration();
     }
@@ -367,23 +368,23 @@ export default function Artboard({ project, playing, editing, clock, onError, on
     const run = async () => {
       if (drawing) return;
       drawing = true;
+      const start = performance.now();
       try { await draw(); } finally {
         drawing = false;
-        if (!stopped && rasterPlayback && discretePlayback && !document.hidden) {
+        if (rasterPlayback && !discretePlayback) {
+          // Leave idle time proportional to the time spent rendering and presenting the frame.
+          if (!document.hidden && start >= visibleSince) {
+            const cost = performance.now() - start;
+            nextFrameAt = start + Math.max(playbackInterval, cost / playbackWorkFraction);
+          }
+        } else if (!stopped && rasterPlayback && discretePlayback && !document.hidden) {
           scheduleGeneration();
         }
       }
     };
-    if (rasterPlayback && !discretePlayback) requestDisplayFrame.current = (now, interval) => {
+    if (rasterPlayback && !discretePlayback) requestDisplayFrame.current = () => {
       if (drawing || document.hidden || (rotating && canvasUnavailable.current && finished)) return;
-      const panning = now - lastPanAt.current < panSettleDelay;
-      if (panning && now - lastFrameStart + 0.5 < panPreviewInterval) return;
-      if (now + 0.5 < nextFrameStart) return;
-      // Start only on display ticks. A late render skips the tick rather than
-      // queuing more GPU work or trying to catch up with a burst of frames.
-      nextFrameStart = Math.max(nextFrameStart, now - minPlaybackInterval / 2) + minPlaybackInterval;
-      lastFrameStart = now;
-      displayBudget = Math.min(defaultDisplayInterval, Math.max(minPlaybackInterval, interval));
+      if (performance.now() + 0.5 < nextFrameAt) return;
       void run();
     };
     if (rasterPlayback && discretePlayback) requestCameraFrame.current = () => {
@@ -402,7 +403,6 @@ export default function Artboard({ project, playing, editing, clock, onError, on
     const previous = pendingView.current;
     if (previous.zoom === next.zoom && previous.x === next.x && previous.y === next.y) return;
     pendingView.current = next;
-    if (previous.zoom === next.zoom) lastPanAt.current = performance.now();
     if (previous.zoom !== next.zoom || zoomIdle.current) {
       // Repaint the SVG once at the final scale. Until then, the compositor moves
       // and scales the existing surface without rasterizing the paths per event.
