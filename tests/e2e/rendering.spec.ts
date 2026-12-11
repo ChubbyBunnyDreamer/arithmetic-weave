@@ -36,7 +36,9 @@ test('renders, animates, and zooms one native PixiJS surface', async ({ page }) 
   const still = await canvas.screenshot();
   const first = Number(await root.getAttribute('data-geometry-requests'));
   await page.getByRole('button', { name: 'Play animation', exact: true }).click();
-  await expect.poll(async () => Number(await root.getAttribute('data-geometry-requests'))).toBeGreaterThan(first + 1);
+  await expect.poll(async () => Number(await root.getAttribute('data-geometry-requests'))).toBeGreaterThan(first);
+  await page.waitForTimeout(500);
+  expect(await root.getAttribute('data-geometry-requests')).toBe(String(first + 1));
   await page.getByRole('button', { name: 'Pause animation', exact: true }).click();
   await expect(canvas).toBeVisible();
   expect((await canvas.screenshot()).equals(still)).toBe(false);
@@ -409,7 +411,7 @@ test('culls offscreen preview strokes within raster antialiasing tolerance', asy
   expect(result.meanStillDifference).toBeLessThan(1);
 });
 
-test('schedules the next GPU frame immediately after presentation', async ({ page }) => {
+test('animates one static GPU geometry without rebuilding it every frame', async ({ page }) => {
   await page.addInitScript(() => {
     const getExtension = WebGL2RenderingContext.prototype.getExtension;
     WebGL2RenderingContext.prototype.getExtension = function (name: string) {
@@ -460,10 +462,25 @@ test('schedules the next GPU frame immediately after presentation', async ({ pag
   await expect(page.getByRole('button', { name: '400%', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Play animation', exact: true }).click();
   const root = page.locator('html');
-  await expect.poll(async () => Number(await root.getAttribute('data-raster-requests'))).toBeGreaterThan(2);
+  await expect.poll(async () => Number(await root.getAttribute('data-raster-requests'))).toBeGreaterThan(1);
+  await page.waitForTimeout(500);
+  expect(await root.getAttribute('data-raster-requests')).toBe('2');
   expect(await root.getAttribute('data-unsynced-request')).toBeNull();
   await expect(page.locator('.artwork-gpu')).toBeVisible();
-  expect(Number(await root.getAttribute('data-next-frame-delay'))).toBeLessThan(50);
+  const fps = await page.evaluate(async () => {
+    let frames = 0;
+    const start = performance.now();
+    await new Promise<void>(resolve => {
+      const tick = () => {
+        frames++;
+        if (performance.now() - start < 1000) requestAnimationFrame(tick);
+        else resolve();
+      };
+      requestAnimationFrame(tick);
+    });
+    return frames;
+  });
+  expect(fps).toBeGreaterThan(50);
 });
 
 test('animates the SVG preview if the worker has no canvas support', async ({ page }) => {

@@ -217,7 +217,10 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
     return () => { active = false; cancelAnimationFrame(frame); document.removeEventListener('visibilitychange', resume); };
   }, [playing, speed, clock, presentedTime, artWidth, artHeight, project.motion.time, changesWithTime, discretePlayback, readDiscreteClock, gpu]);
 
-  const poseTime = changesWithTime ? motion.time : 0;
+  const relationAnimation = participates.some(layer => hasRelationAnimation(layer.relations));
+  const gpuStaticTransform = gpu !== null && playing && speed !== 0 && !relationAnimation && !containsAutomaton;
+  const gpuGeometryAnimation = changesWithTime && !gpuStaticTransform;
+  const poseTime = gpuStaticTransform ? 0 : changesWithTime ? motion.time : 0;
   const twistSpeed = twist ? motion.speed : 0;
   const amplitude = twist ? motion.amplitude : 0;
   // Time and global rotation do not change the cached SVG geometry for a static recipe.
@@ -232,7 +235,7 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
   // At deep zoom, even rotating prebuilt SVG paths can trigger expensive
   // rasterization. The worker reuses the same paths and clips to the viewport.
   const rasterPlayback = !gpu && playing && (changesWithTime || (rotating && zoomLevel >= 2 && participates.length > 0));
-  const animatedPlayback = rasterPlayback || (gpu !== null && playing && changesWithTime);
+  const animatedPlayback = rasterPlayback || (gpu !== null && playing && (gpuGeometryAnimation || gpuStaticTransform));
   const sceneQuality = editing && !playing ? participates.reduce((quality, layer) => Math.max(quality, layer.detail / 38), 1) : 1;
 
   useLayoutEffect(() => {
@@ -298,34 +301,35 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
         if (!gpu && !rasterPlayback) { await renderVector(poseTime); return; }
         if (animatedPlayback && document.hidden) return;
         const { viewport: requested, zoom } = activeCamera.current;
-        const time = !animatedPlayback ? poseTime
+        const geometryTime = gpuStaticTransform ? 0 : !animatedPlayback ? poseTime
           : discretePlayback ? automatonGeneration(readDiscreteClock()) / AUTOMATON_GENERATIONS_PER_SECOND : clock.current;
-        if (discretePlayback && time === lastAutomatonFrame && (gpu || requested === lastDrawnCamera)) return;
+        const rotation = gpuStaticTransform ? clock.current * speed
+          : (animatedPlayback ? geometryTime : clock.current) * speed;
+        if (discretePlayback && geometryTime === lastAutomatonFrame && (gpu || requested === lastDrawnCamera)) return;
         if (gpu) {
           let pose = gpuPose.current;
           const cropped = animatedPlayback && !discretePlayback && zoom >= 2;
-          const rotation = (animatedPlayback ? time : clock.current) * speed;
-          if (pose?.recipe !== recipe || pose.time !== time || pose.quality !== sceneQuality || pose.cropped !== cropped) {
+          if (pose?.recipe !== recipe || pose.time !== geometryTime || pose.quality !== sceneQuality || pose.cropped !== cropped) {
             // Keep a buffer around the viewport so the presented geometry can follow a drag.
             const margin = 96;
             const view = cropped ? { rotation: rotation * Math.PI / 180, viewport: { ...requested,
               x: requested.x + margin, y: requested.y + margin, width: requested.width + 2 * margin,
               height: requested.height + 2 * margin, density: devicePixelRatio } } : undefined;
-            const geometry = await engine.drawGeometry(recipe, time, sceneQuality, view);
+            const geometry = await engine.drawGeometry(recipe, geometryTime, sceneQuality, view);
             if (stopped || (animatedPlayback && document.hidden)) return;
             if (!geometry) { disableGpu.current(); return; }
             await gpu.draw(geometry, artWidth, artHeight, background, rotation);
             if (stopped) return;
             const empty = cropped ? (pose?.recipe === recipe && pose.empty && geometry.empty) : geometry.empty;
-            pose = { recipe, time, quality: sceneQuality, cropped, empty, notices: geometry.notices };
+            pose = { recipe, time: geometryTime, quality: sceneQuality, cropped, empty, notices: geometry.notices };
             gpuPose.current = pose;
           }
-          if (animatedPlayback) presentedTime.current = time;
+          if (animatedPlayback) presentedTime.current = gpuStaticTransform ? clock.current : geometryTime;
           gpu.canvas.hidden = false;
           if (!finished) {
             setShowGpu(true); setShowFrame(false); setScene(null); setRendering(false); finished = true;
           }
-          publish(pose, time);
+          publish(pose, geometryTime);
           return;
         }
         if (!canvasUnavailable.current) {
@@ -336,7 +340,7 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
             x: requested.x + margin, y: requested.y + margin,
           };
           const density = window.devicePixelRatio || 1;
-          const frame = await engine.drawFrame(frameRecipe, { ...frameCamera, density }, time, () => {
+          const frame = await engine.drawFrame(frameRecipe, { ...frameCamera, density }, geometryTime, () => {
             const current = activeCamera.current.viewport;
             return current.width === requested.width && current.height === requested.height && current.scale === requested.scale;
           });
@@ -362,16 +366,16 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
               if (!finished || previous?.height !== frameCamera.height) target.style.height = `${frameCamera.height}px`;
               paintedCamera.current = frameCamera;
               lastDrawnCamera = requested;
-              presentedTime.current = time;
+              presentedTime.current = geometryTime;
               positionCanvas();
               if (!finished) { setShowFrame(true); setRendering(false); finished = true; }
-              publish(frame, time);
+              publish(frame, geometryTime);
               return;
             }
           }
           canvasUnavailable.current = true;
         }
-        await renderVector(time);
+        await renderVector(geometryTime);
         lastDrawnCamera = requested;
       } catch (error) {
         if (!stopped && !(error instanceof Error && error.name === 'AbortError')) {
