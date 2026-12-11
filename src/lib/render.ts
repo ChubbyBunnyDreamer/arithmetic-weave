@@ -92,6 +92,15 @@ function gapOutside(clip: Bounds, left: number, top: number, right: number, bott
   return Math.max(clip.left - right, clip.top - bottom, left - clip.right, top - clip.bottom);
 }
 
+function segmentOutside(clip: Bounds, start: Point, end: Point) {
+  const gap = gapOutside(clip, Math.min(start[0], end[0]), Math.min(start[1], end[1]),
+    Math.max(start[0], end[0]), Math.max(start[1], end[1]));
+  if (gap <= 0) return false;
+  // The handles extend by at most half the distance between adjacent samples.
+  const dx = end[0] - start[0], dy = end[1] - start[1];
+  return 4 * gap * gap > dx * dx + dy * dy;
+}
+
 function strokeOutside(points: Point[], clip: Bounds) {
   let [left, top] = points[0];
   let right = left, bottom = top, maxSpanSquared = 0;
@@ -185,19 +194,17 @@ async function drawThreads<P extends GeometryPath>(ctx: Drawing<P>, l: Layer, fi
   const filament = (vertices: ReturnType<typeof vertex>[], closed = false) => {
     if (closed) vertices[vertices.length - 1] = vertices[0];
     const points = vertices.map(v => v.point);
+    let previousPath: P | undefined;
     for (let i = 0; i + 1 < vertices.length; i++) {
       const value = (vertices[i].value + vertices[i + 1].value) / 2;
-      if (value < l.threshold) continue;
+      if (value < l.threshold) { previousPath = undefined; continue; }
       const color = Math.min(palette.length - 1, Math.floor(value * (palette.length - 1)));
       const path = paths[color] ??= ctx.path();
       const start = points[i], end = points[i + 1];
-      if (ctx.clip) {
-        const gap = gapOutside(ctx.clip, Math.min(start[0], end[0]), Math.min(start[1], end[1]),
-          Math.max(start[0], end[0]), Math.max(start[1], end[1]));
-        const dx = end[0] - start[0], dy = end[1] - start[1];
-        if (gap > 0 && 4 * gap * gap > dx * dx + dy * dy) continue;
-      }
-      path.moveTo(...start); smoothSegment(path, points, i, closed);
+      if (ctx.clip && segmentOutside(ctx.clip, start, end)) { previousPath = undefined; continue; }
+      if (path !== previousPath) path.moveTo(...start);
+      smoothSegment(path, points, i, closed);
+      previousPath = path;
     }
   };
   // The crossing filaments share each sample. Keep the unclosed grid for
@@ -303,12 +310,37 @@ async function drawContours<P extends GeometryPath>(ctx: Drawing<P>, l: Layer, f
       const closed = first === last || Math.hypot(first[0] - last[0], first[1] - last[1]) < 1e-8;
       if (closed) points[points.length - 1] = points[0];
       if (ctx.clip && strokeOutside(points, ctx.clip)) continue;
-      path.moveTo(...points[0]);
-      for (let i = 0; i + 1 < points.length; i++) smoothSegment(path, points, i, closed);
-      if (closed) path.closePath();
+      if (ctx.clip) traceVisibleContour(path, points, closed, ctx.clip);
+      else {
+        path.moveTo(...points[0]);
+        for (let i = 0; i + 1 < points.length; i++) smoothSegment(path, points, i, closed);
+        if (closed) path.closePath();
+      }
     }
     ctx.paint(path, palette[level], l.lineWidth * 0.0015);
   }
+}
+
+function traceVisibleContour(path: GeometryPath, points: Point[], closed: boolean, clip: Bounds) {
+  const segments = points.length - 1;
+  // If part of a loop is hidden, cut it there so its original seam keeps a smooth join.
+  let first = 0;
+  if (closed) {
+    const hidden = points.findIndex((point, i) => i < segments && segmentOutside(clip, point, points[i + 1]));
+    if (hidden >= 0) first = hidden + 1;
+  }
+  let connected = false;
+  for (let offset = 0; offset < segments; offset++) {
+    const i = (first + offset) % segments;
+    if (segmentOutside(clip, points[i], points[i + 1])) {
+      connected = false;
+      continue;
+    }
+    if (!connected) path.moveTo(...points[i]);
+    smoothSegment(path, points, i, closed);
+    connected = true;
+  }
+  if (closed && first === 0) path.closePath();
 }
 
 function layerPose(project: Project, layer: Layer, time: number) {
