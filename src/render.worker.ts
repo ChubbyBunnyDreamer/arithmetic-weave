@@ -1,5 +1,6 @@
 /// <reference lib="webworker" />
 import { buildGeometry, buildScene, drawFrame, type FrameViewport, type GeometryScene, type VectorScene } from './lib/render';
+import { immediate, type Work } from './lib/pipeline';
 import { svgDocument } from './lib/svg';
 import type { Project } from './lib/model';
 
@@ -27,12 +28,14 @@ worker.onmessage = async ({ data }: MessageEvent<RenderRequest | FrameRequest | 
     if (now - lastYield > 8) { await new Promise(resolve => setTimeout(resolve, 0)); lastYield = performance.now(); }
     if (latest !== id) throw new DOMException('Render cancelled', 'AbortError');
   };
+  // Animated GPU geometry is frame-serialized. Cooperative yielding adds timer
+  // latency and does not make the next frame arrive sooner, so let it run freely.
+  const work: Work = data.type === 'geometry' ? immediate : { checkpoint };
   try {
     if (data.type === 'geometry') {
       if (data.project) frameProject = data.project;
       if (!frameProject) { worker.postMessage({ id }); return; }
-      const geometry = await buildGeometry(frameProject, data, { checkpoint }, data.view);
-      await checkpoint();
+      const geometry = await buildGeometry(frameProject, data, work, data.view);
       worker.postMessage({ id, geometry }, geometry.layers.flatMap(layer => layer.paths.map(path => path.commands.buffer)));
       return;
     }

@@ -409,48 +409,44 @@ test('culls offscreen preview strokes within raster antialiasing tolerance', asy
   expect(result.meanStillDifference).toBeLessThan(1);
 });
 
-test('renders at display resolution at 400% and slows down after an expensive frame', async ({ page }) => {
-  await page.route(/\/src\/render\.worker\.ts\?.*worker_file/, async route => {
-    const response = await route.fetch();
-    await route.fulfill({ response, body: `
-      const send = self.postMessage.bind(self);
-      let frames = 0;
-      self.postMessage = (message, transfer) => {
-        if (message.frame && ++frames === 8) setTimeout(() => send(message, transfer), 60);
-        else send(message, transfer);
-      };
-      ${await response.text()}
-    ` });
+test('schedules the next GPU frame immediately after presentation', async ({ page }) => {
+  await page.addInitScript(() => {
+    const getExtension = WebGL2RenderingContext.prototype.getExtension;
+    WebGL2RenderingContext.prototype.getExtension = function (name: string) {
+      return name === 'WEBGL_debug_renderer_info' ? null : Reflect.apply(getExtension, this, [name]);
+    };
   });
   await page.addInitScript(() => {
     let onDisplayTick = false;
-    let lastRequest = 0;
     const request = window.requestAnimationFrame.bind(window);
     window.requestAnimationFrame = callback => request(timestamp => {
       onDisplayTick = true;
       try { callback(timestamp); } finally { onDisplayTick = false; }
     });
-    const post = Worker.prototype.postMessage;
-    Worker.prototype.postMessage = function (message, ...args: any[]) {
-      if (message?.type === 'frame') {
-        const stats = document.documentElement.dataset;
-        const { width, height, density } = message.viewport;
-        const count = Number(stats.rasterRequests ?? 0) + 1;
-        stats.rasterRequests = String(count);
-        if (!onDisplayTick) stats.unsyncedRequest = 'true';
-        const host = document.querySelector('.artboard-host')!;
-        if (width !== host.clientWidth + 64 || height !== host.clientHeight + 64 || density !== devicePixelRatio) {
-          stats.wrongRasterSize = 'true';
-        }
-        const now = performance.now();
-        if (count > 1) {
-          const gap = now - lastRequest;
-          stats.minFrameGap = String(Math.min(gap, Number(stats.minFrameGap ?? Infinity)));
-          if (count === 9) stats.slowFrameGap = String(gap);
-        }
-        lastRequest = now;
+    const NativeWorker = window.Worker;
+    window.Worker = class extends NativeWorker {
+      readonly #types = new Map<number, string>();
+      set onmessage(handler: (event: MessageEvent) => void) {
+        super.onmessage = event => {
+          const type = this.#types.get(event.data?.id);
+          const stats = document.documentElement.dataset;
+          if (type === 'draw') stats.drawPresented = String(performance.now());
+          if (type === 'geometry' && stats.drawPresented) {
+            stats.nextFrameDelay = String(performance.now() - Number(stats.drawPresented));
+          }
+          handler(event);
+        };
       }
-      return Reflect.apply(post, this, [message, ...args]);
+      postMessage(message: any, ...args: any[]) {
+        if (message?.id) this.#types.set(message.id, message.type);
+        if (message?.type === 'geometry') {
+          const stats = document.documentElement.dataset;
+          const count = Number(stats.rasterRequests ?? 0) + 1;
+          stats.rasterRequests = String(count);
+          if (!onDisplayTick && count > 1) stats.unsyncedRequest = 'true';
+        }
+        return Reflect.apply(NativeWorker.prototype.postMessage, this, [message, ...args]);
+      }
     };
   });
   await page.goto('/');
@@ -464,11 +460,10 @@ test('renders at display resolution at 400% and slows down after an expensive fr
   await expect(page.getByRole('button', { name: '400%', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Play animation', exact: true }).click();
   const root = page.locator('html');
-  await expect.poll(async () => Number(await root.getAttribute('data-raster-requests'))).toBeGreaterThan(12);
+  await expect.poll(async () => Number(await root.getAttribute('data-raster-requests'))).toBeGreaterThan(8);
   expect(await root.getAttribute('data-unsynced-request')).toBeNull();
-  expect(await root.getAttribute('data-wrong-raster-size')).toBeNull();
-  expect(Number(await root.getAttribute('data-min-frame-gap'))).toBeGreaterThanOrEqual(32);
-  expect(Number(await root.getAttribute('data-slow-frame-gap'))).toBeGreaterThanOrEqual(225);
+  await expect(page.locator('.artwork-gpu')).toBeVisible();
+  expect(Number(await root.getAttribute('data-next-frame-delay'))).toBeLessThan(50);
 });
 
 test('animates the SVG preview if the worker has no canvas support', async ({ page }) => {

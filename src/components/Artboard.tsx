@@ -15,7 +15,6 @@ type Camera = Omit<FrameViewport, 'density'>;
 const initialView: View = { zoom: 1, x: 0, y: 0 };
 const zoomSettleDelay = 650;
 const playbackInterval = 1000 / 30;
-const playbackWorkFraction = 0.25;
 const deepZoomMargin = 32;
 const clampZoom = (zoom: number) => Math.min(4, Math.max(0.5, zoom));
 
@@ -239,6 +238,7 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
   useLayoutEffect(() => {
     const engine = renderer.current;
     if (!engine) return;
+    let stopped = false;
     const saved = settled.current?.recipe === recipe ? settled.current : null;
     if (!gpu && !rasterPlayback && saved?.time === poseTime && saved.quality === sceneQuality) {
       setScene(saved.scene);
@@ -248,8 +248,9 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
       if (containsAutomaton) callbacks.current.onAutomatonFrame(poseTime, false);
       return;
     }
-    let stopped = false, callback = 0, wake = 0, finished = false;
-    let nextFrameAt = 0, visibleSince = 0;
+    let callback = 0, wake = 0, finished = false;
+    let nextFrameAt = 0;
+    let visibleSince = 0;
     let lastAutomatonFrame: number | undefined;
     let lastDrawnCamera: Camera | undefined;
     const publishAutomatonFrame = (time: number) => {
@@ -397,7 +398,6 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
         return;
       }
       visibleSince = performance.now();
-      nextFrameAt = 0;
       // An in-flight frame will schedule its successor when it completes.
       if (!drawing && discretePlayback) scheduleGeneration();
     }
@@ -420,11 +420,10 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
       try { await draw(); } finally {
         drawing = false;
         if (animatedPlayback && !discretePlayback) {
-          // Leave idle time proportional to the time spent rendering and presenting the frame.
-          if (!document.hidden && start >= visibleSince) {
-            const cost = performance.now() - start;
-            nextFrameAt = start + Math.max(playbackInterval, cost / playbackWorkFraction);
-          }
+          // CPU raster playback keeps its safety interval. GPU playback is
+          // driven directly by the animation-frame loop and is not throttled
+          // by the time spent building or presenting a frame.
+          if (!document.hidden && !gpu) nextFrameAt = start + playbackInterval;
         } else if (!stopped && animatedPlayback && discretePlayback && !document.hidden) {
           scheduleGeneration();
         }
@@ -435,6 +434,7 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
       if (performance.now() + 0.5 < nextFrameAt) return;
       void run();
     };
+    if (gpu && animatedPlayback && !discretePlayback) callback = requestAnimationFrame(run);
     if (rasterPlayback && discretePlayback) requestCameraFrame.current = () => {
       if (drawing || document.hidden) return;
       clearTimeout(wake);
