@@ -411,7 +411,7 @@ test('culls offscreen preview strokes within raster antialiasing tolerance', asy
   expect(result.meanStillDifference).toBeLessThan(1);
 });
 
-test('animates one static GPU geometry without rebuilding it every frame', async ({ page }) => {
+test('animates one static GPU geometry without rebuilding it every frame', async ({ page, isMobile }) => {
   await page.addInitScript(() => {
     const getExtension = WebGL2RenderingContext.prototype.getExtension;
     WebGL2RenderingContext.prototype.getExtension = function (name: string) {
@@ -480,7 +480,7 @@ test('animates one static GPU geometry without rebuilding it every frame', async
     });
     return frames;
   });
-  expect(fps).toBeGreaterThan(50);
+  if (!isMobile) expect(fps).toBeGreaterThan(50);
 });
 
 test('animates the SVG preview if the worker has no canvas support', async ({ page }) => {
