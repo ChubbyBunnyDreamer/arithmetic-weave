@@ -2,7 +2,7 @@
 import { PixiArtwork } from './lib/pixi-artwork';
 import type { FrameViewport, GeometryScene } from './lib/render';
 
-type View = { camera: FrameViewport; rotation: number };
+type View = { camera: FrameViewport; rotation: number; twist: number };
 export type PixiCommand = { type: 'init'; canvas: OffscreenCanvas }
   | ({ type: 'view' } & View)
   | ({ type: 'draw'; scene: GeometryScene; width: number; height: number; background: string } & View);
@@ -16,9 +16,9 @@ worker.onmessage = async ({ data }: MessageEvent<PixiCommand & { id: number }>) 
     if (data.type === 'init') {
       artwork = await PixiArtwork.create(data.canvas);
       data.canvas.addEventListener('webglcontextlost', () => worker.postMessage({ id: 0, error: 'WebGL context lost.' }));
-    } else if (data.type === 'view') artwork.setView(data.camera, data.rotation);
+    } else if (data.type === 'view') artwork.setView(data.camera, data.rotation, data.twist);
     else {
-      artwork.setView(data.camera, data.rotation, false);
+      artwork.setView(data.camera, data.rotation, data.twist, false);
       artwork.draw(data.scene, data.width, data.height, data.background);
     }
     worker.postMessage({ id });

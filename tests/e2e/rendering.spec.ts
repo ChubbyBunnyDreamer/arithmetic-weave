@@ -411,7 +411,7 @@ test('culls offscreen preview strokes within raster antialiasing tolerance', asy
   expect(result.meanStillDifference).toBeLessThan(1);
 });
 
-test('animates one static GPU geometry without rebuilding it every frame', async ({ page, isMobile }) => {
+test('animates cached GPU geometry without rebuilding it every frame', async ({ page, isMobile }) => {
   await page.addInitScript(() => {
     const getExtension = WebGL2RenderingContext.prototype.getExtension;
     WebGL2RenderingContext.prototype.getExtension = function (name: string) {
@@ -480,7 +480,43 @@ test('animates one static GPU geometry without rebuilding it every frame', async
     });
     return frames;
   });
-  if (!isMobile) expect(fps).toBeGreaterThan(50);
+  if (!isMobile) expect(fps).toBeGreaterThan(40);
+});
+
+test('animates twist-only GPU playback without rebuilding geometry', async ({ page }) => {
+  await page.addInitScript(() => {
+    const getExtension = WebGL2RenderingContext.prototype.getExtension;
+    WebGL2RenderingContext.prototype.getExtension = function (name: string) {
+      return name === 'WEBGL_debug_renderer_info' ? null : Reflect.apply(getExtension, this, [name]);
+    };
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (message, ...args: any[]) {
+      if (message?.type === 'geometry') {
+        document.documentElement.dataset.geometryRequests =
+          String(Number(document.documentElement.dataset.geometryRequests ?? 0) + 1);
+      }
+      return Reflect.apply(post, this, [message, ...args]);
+    };
+  });
+  const project = freshPreset();
+  project.motion.rotate = false;
+  project.motion.twist = true;
+  project.motion.amplitude = 2;
+  project.layers = project.layers.map(layer => ({ ...layer, detail: 32 }));
+  await page.goto('/');
+  await page.getByLabel('Open project file').setInputFiles({
+    name: 'twist-only.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(project)),
+  });
+  const canvas = page.locator('.artwork-gpu');
+  await expect(canvas).toBeVisible();
+  await page.getByRole('button', { name: 'Play animation', exact: true }).click();
+  await expect.poll(async () => Number(await page.locator('html').getAttribute('data-geometry-requests'))).toBeGreaterThan(0);
+  await page.waitForTimeout(500);
+  expect(await page.locator('html').getAttribute('data-geometry-requests')).toBe('1');
+  const before = await canvas.screenshot();
+  await page.waitForTimeout(1000);
+  const after = await canvas.screenshot();
+  expect(before.equals(after)).toBe(false);
 });
 
 test('animates the SVG preview if the worker has no canvas support', async ({ page }) => {

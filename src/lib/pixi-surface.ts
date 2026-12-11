@@ -10,6 +10,7 @@ export class PixiSurface {
   private disposed = false;
   private redraw = false;
   private rotation = 0;
+  private twist = 0;
   private onPresented?: () => void;
   private camera?: FrameViewport;
 
@@ -35,9 +36,10 @@ export class PixiSurface {
     this.flushView();
   }
 
-  setRotation(rotation: number, onPresented?: () => void) {
-    if (this.rotation === rotation) return;
+  setPose(rotation: number, twist: number, onPresented?: () => void) {
+    if (this.rotation === rotation && this.twist === twist) return;
     this.rotation = rotation;
+    this.twist = twist;
     this.onPresented = onPresented;
     this.redraw = true;
     this.flushView();
@@ -46,9 +48,10 @@ export class PixiSurface {
   async draw(scene: GeometryScene, width: number, height: number, background: string, rotation: number) {
     if (!this.camera) throw new Error('The WebGL viewport is unavailable.');
     this.rotation = rotation;
+    this.twist = 0;
     this.onPresented = undefined;
     this.redraw = false;
-    await this.send({ type: 'draw', scene, width, height, background, rotation, camera: this.camera },
+    await this.send({ type: 'draw', scene, width, height, background, rotation, twist: this.twist, camera: this.camera },
       scene.layers.flatMap(layer => layer.paths.map(path => path.commands.buffer)));
     this.flushView();
   }
@@ -58,7 +61,7 @@ export class PixiSurface {
     this.redraw = false;
     const presented = this.onPresented;
     this.onPresented = undefined;
-    void this.send({ type: 'view', camera: this.camera, rotation: this.rotation })
+    void this.send({ type: 'view', camera: this.camera, rotation: this.rotation, twist: this.twist })
       .then(() => {
         if (!this.disposed) presented?.();
         this.flushView();

@@ -158,6 +158,9 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
   const containsAutomaton = participates.some(layer => hasAutomaton(layer.relations));
   const continuousMotion = participates.length > 0 && (twist || participates.some(layer => hasRelationAnimation(layer.relations)));
   const changesWithTime = continuousMotion || containsAutomaton;
+  const relationAnimation = participates.some(layer => hasRelationAnimation(layer.relations));
+  const gpuStaticTransform = gpu !== null && playing && (speed !== 0 || twist)
+    && !relationAnimation && !containsAutomaton;
   const discretePlayback = containsAutomaton && !continuousMotion && speed === 0;
   const discreteStart = useRef<{ time: number; now: number } | null>(null);
   const readDiscreteClock = useCallback(() => {
@@ -173,10 +176,13 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
     const position = (present = false) => {
       const time = playing ? clock.current : project.motion.time;
       const rotation = time * speed;
+      const breath = playing && motion.twist ? Math.sin(time * motion.speed * 0.05) * motion.amplitude : 0;
       if (gpu) {
-        gpu.setRotation(rotation, present ? () => { if (active) presentedTime.current = time; } : undefined);
+        gpu.setPose(rotation, breath, present ? () => { if (active) presentedTime.current = time; } : undefined);
       } else {
-        rotationGroup.current?.setAttribute('transform', `rotate(${rotation} ${artWidth / 2} ${artHeight / 2})`);
+        const cx = artWidth / 2, cy = artHeight / 2;
+        rotationGroup.current?.setAttribute('transform',
+          `rotate(${rotation} ${cx} ${cy}) translate(${cx} ${cy}) skewX(${breath}) skewY(${-breath}) translate(${-cx} ${-cy})`);
         if (present) presentedTime.current = time;
       }
     };
@@ -202,7 +208,9 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
       const elapsed = Math.max(0, now - last);
       clock.current += elapsed / 1000;
       last = now;
-      if (speed && !changesWithTime && (!canvas.current || canvasUnavailable.current)
+      if (gpuStaticTransform) {
+        position(true);
+      } else if (speed && !changesWithTime && (!canvas.current || canvasUnavailable.current)
         && now - lastRotationFrame + 0.5 >= playbackInterval) {
         position(true);
         lastRotationFrame = now;
@@ -215,10 +223,8 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
     document.addEventListener('visibilitychange', resume);
     frame = requestAnimationFrame(tick);
     return () => { active = false; cancelAnimationFrame(frame); document.removeEventListener('visibilitychange', resume); };
-  }, [playing, speed, clock, presentedTime, artWidth, artHeight, project.motion.time, changesWithTime, discretePlayback, readDiscreteClock, gpu]);
+  }, [playing, speed, clock, presentedTime, artWidth, artHeight, project.motion.time, changesWithTime, discretePlayback, readDiscreteClock, gpu, gpuStaticTransform, motion.twist, motion.speed, motion.amplitude]);
 
-  const relationAnimation = participates.some(layer => hasRelationAnimation(layer.relations));
-  const gpuStaticTransform = gpu !== null && playing && speed !== 0 && !relationAnimation && !containsAutomaton;
   const gpuGeometryAnimation = changesWithTime && !gpuStaticTransform;
   const poseTime = gpuStaticTransform ? 0 : changesWithTime ? motion.time : 0;
   const twistSpeed = twist ? motion.speed : 0;

@@ -11,6 +11,7 @@ export class PixiArtwork {
   private constructor(private readonly app: Application) {
     this.artwork.addChild(this.background, this.layers);
     this.app.stage.addChild(this.artwork);
+    this.layers.cacheAsTexture(true);
   }
 
   static async create(canvas: OffscreenCanvas) {
@@ -23,7 +24,7 @@ export class PixiArtwork {
     return new PixiArtwork(app);
   }
 
-  setView(camera: FrameViewport, rotation: number, render = true) {
+  setView(camera: FrameViewport, rotation: number, twist = 0, render = true) {
     const renderer = this.app.renderer;
     if (renderer.screen.width !== camera.width || renderer.screen.height !== camera.height || renderer.resolution !== camera.density) {
       renderer.resize(camera.width, camera.height, camera.density);
@@ -31,6 +32,7 @@ export class PixiArtwork {
     this.artwork.position.set(camera.x, camera.y);
     this.artwork.scale.set(camera.scale);
     this.layers.angle = rotation;
+    this.layers.skew.set(twist, -twist);
     if (render && this.hasScene) this.app.render();
   }
 
@@ -63,6 +65,7 @@ export class PixiArtwork {
       }
       this.layers.addChild(group);
     }
+    this.layers.updateCacheTexture();
     this.app.render();
     this.hasScene = true;
   }
