@@ -16,7 +16,6 @@ const initialView: View = { zoom: 1, x: 0, y: 0 };
 const zoomSettleDelay = 650;
 const playbackInterval = 1000 / 30;
 const deepZoomMargin = 32;
-const animatedPreviewQuality = 4;
 const clampZoom = (zoom: number) => Math.min(4, Math.max(0.5, zoom));
 
 function anchoredView(start: View, factor: number, from: Point, to: Point = from): View {
@@ -234,10 +233,7 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
   // rasterization. The worker reuses the same paths and clips to the viewport.
   const rasterPlayback = !gpu && playing && (changesWithTime || (rotating && zoomLevel >= 2 && participates.length > 0));
   const animatedPlayback = rasterPlayback || (gpu !== null && playing && changesWithTime);
-  // Animated previews trade excess lattice detail for a smoother frame rate.
-  // The renderer clamps each layer to its own minimum useful detail.
-  const sceneQuality = playing && changesWithTime ? animatedPreviewQuality
-    : editing ? participates.reduce((quality, layer) => Math.max(quality, layer.detail / 38), 1) : 1;
+  const sceneQuality = editing && !playing ? participates.reduce((quality, layer) => Math.max(quality, layer.detail / 38), 1) : 1;
 
   useLayoutEffect(() => {
     const engine = renderer.current;
