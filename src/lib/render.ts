@@ -4,9 +4,14 @@ import { dimensions, type Layer, type Project } from './model';
 import { cubicHandles, stitchContours, type Point, type Segment } from './curves';
 import { hasAutomaton, hasRelationAnimation } from './relations';
 
-export type Paint = { d: string; color: string; stroke: boolean; width: number };
-export type SceneLayer = { id: string; name: string; rotation: number; scale: number; opacity: number; blend: Layer['blend']; paths: Paint[] };
-export type VectorScene = { layers: SceneLayer[]; notices: Record<string, string>; empty: boolean };
+type Style = { color: string; stroke: boolean; width: number };
+export type Paint = Style & { d: string };
+type GeometryPaint = Style & { commands: Float32Array<ArrayBuffer> };
+type SceneLayerOf<P> = { id: string; name: string; rotation: number; scale: number; opacity: number; blend: Layer['blend']; paths: P[] };
+type Scene<P> = { layers: SceneLayerOf<P>[]; notices: Record<string, string>; empty: boolean };
+export type VectorScene = Scene<Paint>;
+export type GeometryScene = Scene<GeometryPaint>;
+export const enum PathCommand { Move, Line, Cubic, Close }
 type GeometryPath = Pick<Path2D, 'moveTo' | 'lineTo' | 'bezierCurveTo' | 'closePath'>;
 type Bounds = { left: number; top: number; right: number; bottom: number };
 type Drawing<P extends GeometryPath> = {
@@ -83,6 +88,29 @@ class VectorPath implements GeometryPath {
   }
   closePath() { this.command('Z'); }
   toString() { this.flush(); return this.chunks.join(''); }
+}
+
+class PackedPath implements GeometryPath {
+  private commands = new Float32Array(512);
+  private length = 0;
+
+  private add(...values: number[]) {
+    if (this.length + values.length > this.commands.length) {
+      const larger = new Float32Array(this.commands.length * 2);
+      larger.set(this.commands);
+      this.commands = larger;
+    }
+    this.commands.set(values, this.length);
+    this.length += values.length;
+  }
+
+  moveTo(x: number, y: number) { this.add(PathCommand.Move, x, y); }
+  lineTo(x: number, y: number) { this.add(PathCommand.Line, x, y); }
+  bezierCurveTo(ax: number, ay: number, bx: number, by: number, x: number, y: number) {
+    this.add(PathCommand.Cubic, ax, ay, bx, by, x, y);
+  }
+  closePath() { this.add(PathCommand.Close); }
+  data() { return this.commands.subarray(0, this.length); }
 }
 export type RenderOptions = { time?: number; quality?: number; transparent?: boolean };
 const TAU = Math.PI * 2;
@@ -228,16 +256,19 @@ async function drawMosaic<P extends GeometryPath>(ctx: Drawing<P>, l: Layer, fie
   const palette = colors(l.colors);
   const paths: (P | undefined)[] = new Array(palette.length), d = 1 / count, inset = 0.1 * d;
   const samples = gridSamples(l, field, count, count);
+  const clip = ctx.clip;
   for (let j = 0; j < count; j++) {
     if (j % 8 === 0) await work.checkpoint();
     for (let i = 0; i < count; i++) {
       const u = i * d, v = j * d, value = samples.at(u + d / 2, v + d / 2, j * count + i);
     if (value < l.threshold) continue;
+      const points = [[u + inset, v + inset], [u + d - inset, v + inset], [u + d - inset, v + d - inset], [u + inset, v + d - inset]]
+        .map(([x, y]) => projectPoint(x, y, value, l, seed, twist));
+      if (clip && (points.every(([x]) => x < clip.left) || points.every(([x]) => x > clip.right)
+        || points.every(([, y]) => y < clip.top) || points.every(([, y]) => y > clip.bottom))) continue;
     const color = Math.min(palette.length - 1, Math.floor(value * (palette.length - 1)));
     const path = paths[color] ??= ctx.path();
-    const corners = [[u + inset, v + inset], [u + d - inset, v + inset], [u + d - inset, v + d - inset], [u + inset, v + d - inset]];
-    corners.forEach(([x, y], index) => {
-      const p = projectPoint(x, y, value, l, seed, twist);
+      points.forEach((p, index) => {
       if (index === 0) path.moveTo(...p); else path.lineTo(...p);
     });
     path.closePath();
@@ -360,29 +391,51 @@ function layerDetail(layer: Layer, quality = 1) {
   return Math.max(layer.style === 'mosaic' ? 16 : 20, Math.floor(layer.detail / quality));
 }
 
-/** Geometry stays in normalized units and is independent of output pixel dimensions. */
-export async function buildScene(project: Project, options: RenderOptions = {}, work: Work = immediate): Promise<VectorScene> {
+type GeometryView = { viewport: FrameViewport; rotation: number };
+
+async function buildArtwork<P extends GeometryPath, T>(project: Project, options: RenderOptions, work: Work,
+  path: () => P, paint: (path: P, style: Style) => T | undefined, reuseFields = false, view?: GeometryView): Promise<Scene<T>> {
   const time = options.time ?? project.motion.time;
-  const scene: VectorScene = { layers: [], notices: {}, empty: true };
+  const scene: Scene<T> = { layers: [], notices: {}, empty: true };
   const quality = options.quality ?? 1;
   for (const layer of project.layers) {
     if (!layer.visible || layer.opacity === 0) continue;
     await work.checkpoint(`Drawing ${layer.name}`);
-    const { field, notices } = await evaluatePipeline(layer.relations, layer.detail, project.seed, time, work);
+    const { field, notices } = reuseFields ? await frameField(layer, project.seed, time, work)
+      : await evaluatePipeline(layer.relations, layer.detail, project.seed, time, work);
     Object.assign(scene.notices, notices);
     if (!layer.relations.some(r => r.kind === 'source' && r.enabled)) continue;
-    const paths: Paint[] = [], { rotation, twist } = layerPose(project, layer, time);
+    const paths: T[] = [], { rotation, twist } = layerPose(project, layer, time);
+    const unit = view ? Math.min(view.viewport.artWidth, view.viewport.artHeight) * 0.61 * layer.scale : 0;
+    const clip = view && layerViewport(view.viewport, unit, rotation + view.rotation,
+      layer.lineWidth * 0.00075 + 2 / (view.viewport.scale * unit * view.viewport.density));
     await drawLayer({
-      path: () => new VectorPath(),
-      paint(path, color, width) {
-        const d = path.toString();
-        if (d) paths.push({ d, color, stroke: width > 0, width });
+      path,
+      clip,
+      paint(geometry, color, width) {
+        const result = paint(geometry, { color, stroke: width > 0, width });
+        if (result !== undefined) paths.push(result);
       },
     }, layer, field, project.seed, twist, layerDetail(layer, quality), work);
     scene.layers.push({ id: layer.id, name: layer.name, rotation, scale: layer.scale, opacity: layer.opacity, blend: layer.blend, paths });
     if (paths.length) scene.empty = false;
   }
   return scene;
+}
+
+/** Geometry stays in normalized units and is independent of output pixel dimensions. */
+export function buildScene(project: Project, options: RenderOptions = {}, work: Work = immediate): Promise<VectorScene> {
+  return buildArtwork(project, options, work, () => new VectorPath(), (path, style) => {
+    const d = path.toString();
+    return d ? { ...style, d } : undefined;
+  });
+}
+
+export function buildGeometry(project: Project, options: RenderOptions, work: Work, view?: GeometryView): Promise<GeometryScene> {
+  return buildArtwork(project, options, work, () => new PackedPath(), (path, style) => {
+    const commands = path.data();
+    return commands.length ? { ...style, commands } : undefined;
+  }, true, view);
 }
 
 export type FrameViewport = {
@@ -394,6 +447,14 @@ export type FrameViewport = {
 type CanvasPaint = { path: Path2D; color: string; width: number };
 const canvasPaths = new WeakMap<Layer, { field: ScalarField; twist: number; count: number; paths: CanvasPaint[] }>();
 const staticFields = new WeakMap<Layer, { seed: number; result: Awaited<ReturnType<typeof evaluatePipeline>> }>();
+
+async function frameField(layer: Layer, seed: number, time: number, work: Work) {
+  const saved = staticFields.get(layer);
+  if (saved?.seed === seed) return saved.result;
+  const result = await evaluatePipeline(layer.relations, layer.detail, seed, time, work);
+  if (!hasAutomaton(layer.relations) && !hasRelationAnimation(layer.relations)) staticFields.set(layer, { seed, result });
+  return result;
+}
 
 function layerViewport(view: FrameViewport, unit: number, rotation: number, padding: number): Bounds {
   const scale = view.scale * unit;
@@ -431,12 +492,7 @@ export async function drawFrame(
   for (const layer of project.layers) {
     if (!layer.visible || layer.opacity === 0) continue;
     await work.checkpoint();
-    const savedField = staticFields.get(layer);
-    const result = savedField?.seed === project.seed ? savedField.result
-      : await evaluatePipeline(layer.relations, layer.detail, project.seed, time, work);
-    if (!savedField && !hasAutomaton(layer.relations) && !hasRelationAnimation(layer.relations)) {
-      staticFields.set(layer, { seed: project.seed, result });
-    }
+    const result = await frameField(layer, project.seed, time, work);
     const { field, notices: layerNotices } = result;
     Object.assign(notices, layerNotices);
     if (!layer.relations.some(relation => relation.kind === 'source' && relation.enabled)) continue;

@@ -1,0 +1,85 @@
+import type { PixiCommand, PixiReply } from '../pixi.worker';
+import type { FrameViewport, GeometryScene } from './render';
+
+type Camera = Omit<FrameViewport, 'density'>;
+
+export class PixiSurface {
+  private readonly worker = new Worker(new URL('../pixi.worker.ts', import.meta.url), { type: 'module' });
+  private readonly pending = new Map<number, { resolve: () => void; reject: (error: Error) => void }>();
+  private nextId = 0;
+  private disposed = false;
+  private redraw = false;
+  private rotation = 0;
+  private onPresented?: () => void;
+  private camera?: FrameViewport;
+
+  constructor(readonly canvas: HTMLCanvasElement, private readonly onFailure: () => void) {
+    this.worker.onmessage = ({ data }: MessageEvent<PixiReply>) => {
+      if (data.id === 0) { this.onFailure(); return; }
+      const task = this.pending.get(data.id);
+      this.pending.delete(data.id);
+      if (data.error) task?.reject(new Error(data.error));
+      else task?.resolve();
+    };
+    this.worker.onerror = event => { event.preventDefault(); this.onFailure(); };
+  }
+
+  init() {
+    const canvas = this.canvas.transferControlToOffscreen();
+    return this.send({ type: 'init', canvas }, [canvas]);
+  }
+
+  setCamera(camera: Camera) {
+    this.camera = { ...camera, density: devicePixelRatio };
+    this.redraw = true;
+    this.flushView();
+  }
+
+  setRotation(rotation: number, onPresented?: () => void) {
+    if (this.rotation === rotation) return;
+    this.rotation = rotation;
+    this.onPresented = onPresented;
+    this.redraw = true;
+    this.flushView();
+  }
+
+  async draw(scene: GeometryScene, width: number, height: number, background: string, rotation: number) {
+    if (!this.camera) throw new Error('The WebGL viewport is unavailable.');
+    this.rotation = rotation;
+    this.onPresented = undefined;
+    this.redraw = false;
+    await this.send({ type: 'draw', scene, width, height, background, rotation, camera: this.camera },
+      scene.layers.flatMap(layer => layer.paths.map(path => path.commands.buffer)));
+    this.flushView();
+  }
+
+  private flushView() {
+    if (this.disposed || !this.camera || !this.redraw || this.pending.size) return;
+    this.redraw = false;
+    const presented = this.onPresented;
+    this.onPresented = undefined;
+    void this.send({ type: 'view', camera: this.camera, rotation: this.rotation })
+      .then(() => {
+        if (!this.disposed) presented?.();
+        this.flushView();
+      }, () => { if (!this.disposed) this.onFailure(); });
+  }
+
+  private send(command: PixiCommand, transfer: Transferable[] = []) {
+    return new Promise<void>((resolve, reject) => {
+      const id = ++this.nextId;
+      if (this.disposed) { reject(new DOMException('Rendering stopped.', 'AbortError')); return; }
+      this.pending.set(id, { resolve, reject });
+      try { this.worker.postMessage({ ...command, id }, transfer); }
+      catch (error) { this.pending.delete(id); reject(error); }
+    });
+  }
+
+  destroy() {
+    this.disposed = true;
+    this.worker.terminate();
+    for (const task of this.pending.values()) task.reject(new DOMException('Rendering stopped.', 'AbortError'));
+    this.pending.clear();
+    this.canvas.remove();
+  }
+}

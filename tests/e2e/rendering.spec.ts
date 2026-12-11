@@ -3,6 +3,50 @@ import { createLayer, createSource } from '../../src/lib/model';
 import { freshPreset } from '../../src/lib/presets';
 import type { VectorScene } from '../../src/lib/render';
 
+test('renders, animates, and zooms one native PixiJS surface', async ({ page }) => {
+  await page.addInitScript(() => {
+    // Let this test exercise the GPU renderer on Chromium's software WebGL implementation.
+    const getExtension = WebGL2RenderingContext.prototype.getExtension;
+    WebGL2RenderingContext.prototype.getExtension = function (name: string) {
+      return name === 'WEBGL_debug_renderer_info' ? null : Reflect.apply(getExtension, this, [name]);
+    };
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (message, ...args: any[]) {
+      if (message?.type === 'geometry' || message?.type === 'frame') {
+        const stats = document.documentElement.dataset;
+        const key = message.type === 'geometry' ? 'geometryRequests' : 'bitmapRequests';
+        stats[key] = String(Number(stats[key] ?? 0) + 1);
+      }
+      return Reflect.apply(post, this, [message, ...args]);
+    };
+  });
+  const project = freshPreset();
+  project.name = 'GPU playback';
+  project.layers = project.layers.map(layer => ({ ...layer, detail: 32 }));
+  await page.goto('/');
+  await page.getByLabel('Open project file').setInputFiles({
+    name: 'gpu.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(project)),
+  });
+  await expect(page.getByLabel('Project name')).toHaveValue(project.name);
+  const canvas = page.locator('.artwork-gpu');
+  const root = page.locator('html');
+  await expect(canvas).toBeVisible();
+  for (let i = 0; i < 8; i++) await page.getByRole('button', { name: 'Zoom in', exact: true }).click();
+  await expect(page.getByRole('button', { name: '400%', exact: true })).toBeVisible();
+  const still = await canvas.screenshot();
+  const first = Number(await root.getAttribute('data-geometry-requests'));
+  await page.getByRole('button', { name: 'Play animation', exact: true }).click();
+  await expect.poll(async () => Number(await root.getAttribute('data-geometry-requests'))).toBeGreaterThan(first + 1);
+  await page.getByRole('button', { name: 'Pause animation', exact: true }).click();
+  await expect(canvas).toBeVisible();
+  expect((await canvas.screenshot()).equals(still)).toBe(false);
+  expect(await root.getAttribute('data-bitmap-requests')).toBeNull();
+  await expect.poll(() => canvas.evaluate((surface: HTMLCanvasElement) => {
+    return surface.width === Math.round(surface.clientWidth * devicePixelRatio)
+      && surface.height === Math.round(surface.clientHeight * devicePixelRatio);
+  })).toBe(true);
+});
+
 test('zooms at the wheel pointer and keeps zoom within the toolbar limits', async ({ page, isMobile }) => {
   test.skip(isMobile, 'The mobile project exercises touch gestures.');
   await page.goto('/');
@@ -41,12 +85,16 @@ test('scrolls the studio with one finger and pans and zooms the artwork with two
   const input = await page.context().newCDPSession(page);
   const area = (await host.boundingBox())!;
   const x = Math.round(area.x + area.width / 2), y = Math.round(area.y + area.height / 2);
+  await page.evaluate(() => document.addEventListener('scrollend', () => {
+    document.documentElement.dataset.scrollSettled = 'true';
+  }, { once: true }));
   await input.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y: y + 90 }] });
   for (let distance = 25; distance <= 175; distance += 25) {
     await input.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: y + 90 - distance }] });
   }
   await input.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(20);
+  await expect(page.locator('html')).toHaveAttribute('data-scroll-settled', 'true');
   await expect(page.getByRole('button', { name: '100%', exact: true })).toBeVisible();
 
   const pinchArea = (await host.boundingBox())!;

@@ -1,9 +1,9 @@
-import type { FrameRequest, RenderRequest, RenderResponse } from '../render.worker';
+import type { FrameRequest, GeometryRequest, RenderRequest, RenderResponse } from '../render.worker';
 import { buildScene, type FrameViewport, type VectorScene } from './render';
 import { svgDocument, rasterizeSVG } from './svg';
 const abort = () => new DOMException('Render cancelled', 'AbortError');
 type PendingRender = {
-  request: RenderRequest | FrameRequest;
+  request: RenderRequest | FrameRequest | GeometryRequest;
   resolve: (value: RenderResponse) => void;
   reject: (error: Error) => void;
   progress?: (message: string) => void;
@@ -30,13 +30,13 @@ export class Renderer {
         }
         if (data.error) task.reject(new Error(data.error));
         else if (data.cancelled) task.reject(abort());
-        else if (data.fallback && task.request.type !== 'frame') this.fallback(task.request, task.progress, data.scene, data.blob).then(task.resolve, task.reject);
+        else if (data.fallback && task.request.type !== 'frame' && task.request.type !== 'geometry') this.fallback(task.request, task.progress, data.scene, data.blob).then(task.resolve, task.reject);
         else task.resolve(data);
       };
       this.worker.onerror = event => {
         event.preventDefault(); this.worker?.terminate(); this.worker = null;
         for (const task of this.pending.values()) {
-          if (task.request.type === 'frame') task.resolve({ id: task.request.id });
+          if (task.request.type === 'frame' || task.request.type === 'geometry') task.resolve({ id: task.request.id });
           else this.fallback(task.request, task.progress).then(task.resolve, task.reject);
         }
         this.pending.clear();
@@ -56,7 +56,14 @@ export class Renderer {
     this.frameProject = project;
     return (await this.request(request, undefined, acceptsFrame)).frame;
   }
-  private request(request: RenderRequest | FrameRequest, progress?: (message: string) => void, acceptsFrame?: () => boolean): Promise<RenderResponse> {
+  async drawGeometry(project: RenderRequest['project'], time: number, quality: number, view?: GeometryRequest['view']) {
+    if (!this.worker) return;
+    const request: GeometryRequest = { id: ++this.nextId, type: 'geometry', time, quality, view };
+    if (this.frameProject !== project) request.project = project;
+    this.frameProject = project;
+    return (await this.request(request)).geometry;
+  }
+  private request(request: RenderRequest | FrameRequest | GeometryRequest, progress?: (message: string) => void, acceptsFrame?: () => boolean): Promise<RenderResponse> {
     return new Promise((resolve, reject) => {
       this.pending.set(request.id, { request, resolve, reject, progress, acceptsFrame });
       try { this.worker!.postMessage(request); }

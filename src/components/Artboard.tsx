@@ -5,6 +5,7 @@ import { AUTOMATON_GENERATIONS_PER_SECOND, automatonGeneration, hasAutomaton, ha
 import { dimensions } from '../lib/model';
 import { Renderer } from '../lib/worker-client';
 import type { FrameViewport, VectorScene } from '../lib/render';
+import { PixiSurface } from '../lib/pixi-surface';
 import VectorArtwork from './VectorArtwork';
 import { IconButton } from './Controls';
 
@@ -38,6 +39,10 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
   const viewFrame = useRef(0), zoomIdle = useRef(0);
   const [rendering, setRendering] = useState(true);
   const canvas = useRef<HTMLCanvasElement>(null);
+  const [gpu, setGpu] = useState<PixiSurface | null>(null);
+  const [showGpu, setShowGpu] = useState(false);
+  const disableGpu = useRef(() => {});
+  const gpuPose = useRef<{ recipe: Project; time: number; quality: number; cropped: boolean; empty: boolean; notices: Record<string, string> } | null>(null);
   const artwork = useRef<SVGSVGElement>(null);
   const guide = useRef<SVGGElement>(null);
   const paintedCamera = useRef<Camera | null>(null);
@@ -66,6 +71,44 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
     const engine = new Renderer();
     renderer.current = engine;
     return () => { engine.dispose(); renderer.current = null; };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    let instance: PixiSurface | undefined;
+    const surface = document.createElement('canvas');
+    const dispose = () => {
+      instance?.destroy();
+      instance = undefined;
+      surface.remove();
+    };
+    function fallback() {
+      active = false;
+      setShowGpu(false);
+      setGpu(null);
+      gpuPose.current = null;
+      queueMicrotask(dispose);
+    }
+    disableGpu.current = fallback;
+    void Promise.resolve().then(async () => {
+      if (!active) return;
+      if (typeof surface.transferControlToOffscreen !== 'function') return;
+      const gl = document.createElement('canvas').getContext('webgl2', { failIfMajorPerformanceCaveat: true });
+      if (!gl) return;
+      const debug = gl.getExtension('WEBGL_debug_renderer_info');
+      const software = debug && /swiftshader|llvmpipe|softpipe|software rasterizer/i.test(gl.getParameter(debug.UNMASKED_RENDERER_WEBGL));
+      gl.getExtension('WEBGL_lose_context')?.loseContext();
+      if (software) return;
+      instance = new PixiSurface(surface, fallback);
+      await instance.init();
+      if (!active) { dispose(); return; }
+      surface.className = 'artwork-gpu';
+      surface.hidden = true;
+      surface.setAttribute('aria-hidden', 'true');
+      host.current?.prepend(surface);
+      setGpu(instance);
+    }).catch(() => { if (active) fallback(); });
+    return () => { active = false; dispose(); };
   }, []);
 
   const [artWidth, artHeight] = dimensions(project.aspect, 1000);
@@ -97,9 +140,12 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
       `translate3d(${view.x + (1 - ratio) * width / 2}px, ${view.y + (1 - ratio) * height / 2}px, 0) scale(${ratio})`;
     guide.current?.setAttribute('transform', `translate(${viewport.x} ${viewport.y}) scale(${viewport.scale})`);
     activeCamera.current = { viewport, zoom: view.zoom };
+    if (gpu) {
+      try { gpu.setCamera(viewport); } catch { disableGpu.current(); }
+    }
     positionCanvas();
     requestCameraFrame.current?.();
-  }, [size, artWidth, artHeight, fit, frameX, frameY, rasterZoom, positionCanvas]);
+  }, [size, artWidth, artHeight, fit, frameX, frameY, rasterZoom, gpu, positionCanvas]);
   const updateCamera = useRef(applyCamera);
   useLayoutEffect(() => {
     updateCamera.current = applyCamera;
@@ -123,9 +169,18 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
   }, [clock]);
 
   useLayoutEffect(() => {
-    // Rotation is common to all layers. Move the SVG group when playback uses vectors.
-    const position = () => rotationGroup.current?.setAttribute('transform',
-      `rotate(${(playing ? clock.current : project.motion.time) * speed} ${artWidth / 2} ${artHeight / 2})`);
+    let active = true;
+    // Rotation is common to all layers, so it only changes the artwork transform.
+    const position = (present = false) => {
+      const time = playing ? clock.current : project.motion.time;
+      const rotation = time * speed;
+      if (gpu) {
+        gpu.setRotation(rotation, present ? () => { if (active) presentedTime.current = time; } : undefined);
+      } else {
+        rotationGroup.current?.setAttribute('transform', `rotate(${rotation} ${artWidth / 2} ${artHeight / 2})`);
+        if (present) presentedTime.current = time;
+      }
+    };
     position();
     if (!playing) return;
     if (discretePlayback) {
@@ -150,8 +205,7 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
       last = now;
       if (speed && !changesWithTime && (!canvas.current || canvasUnavailable.current)
         && now - lastRotationFrame + 0.5 >= playbackInterval) {
-        position();
-        presentedTime.current = clock.current;
+        position(true);
         lastRotationFrame = now;
       }
       if (now - notified >= 250) { callbacks.current.onFrame(clock.current); notified = now; }
@@ -161,8 +215,8 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
     const resume = () => { last = performance.now(); };
     document.addEventListener('visibilitychange', resume);
     frame = requestAnimationFrame(tick);
-    return () => { cancelAnimationFrame(frame); document.removeEventListener('visibilitychange', resume); };
-  }, [playing, speed, clock, presentedTime, artWidth, artHeight, project.motion.time, changesWithTime, discretePlayback, readDiscreteClock]);
+    return () => { active = false; cancelAnimationFrame(frame); document.removeEventListener('visibilitychange', resume); };
+  }, [playing, speed, clock, presentedTime, artWidth, artHeight, project.motion.time, changesWithTime, discretePlayback, readDiscreteClock, gpu]);
 
   const poseTime = changesWithTime ? motion.time : 0;
   const twistSpeed = twist ? motion.speed : 0;
@@ -178,14 +232,15 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
   const rotating = playing && speed !== 0 && !changesWithTime;
   // At deep zoom, even rotating prebuilt SVG paths can trigger expensive
   // rasterization. The worker reuses the same paths and clips to the viewport.
-  const rasterPlayback = playing && (changesWithTime || (rotating && zoomLevel >= 2 && participates.length > 0));
+  const rasterPlayback = !gpu && playing && (changesWithTime || (rotating && zoomLevel >= 2 && participates.length > 0));
+  const animatedPlayback = rasterPlayback || (gpu !== null && playing && changesWithTime);
   const sceneQuality = editing && !playing ? participates.reduce((quality, layer) => Math.max(quality, layer.detail / 38), 1) : 1;
 
   useLayoutEffect(() => {
     const engine = renderer.current;
     if (!engine) return;
     const saved = settled.current?.recipe === recipe ? settled.current : null;
-    if (!rasterPlayback && saved?.time === poseTime && saved.quality === sceneQuality) {
+    if (!gpu && !rasterPlayback && saved?.time === poseTime && saved.quality === sceneQuality) {
       setScene(saved.scene);
       setShowFrame(false);
       setRendering(false);
@@ -200,11 +255,11 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
     const publishAutomatonFrame = (time: number) => {
       if (!containsAutomaton) return;
       lastAutomatonFrame = time;
-      const finalFrame = rasterPlayback && discretePlayback && automatonGeneration(time) === LAST_AUTOMATON_GENERATION;
-      if (rasterPlayback && discretePlayback) callbacks.current.onFrame(time);
+      const finalFrame = animatedPlayback && discretePlayback && automatonGeneration(time) === LAST_AUTOMATON_GENERATION;
+      if (animatedPlayback && discretePlayback) callbacks.current.onFrame(time);
       callbacks.current.onAutomatonFrame(time, finalFrame);
     };
-    const timer = rasterPlayback ? undefined : window.setTimeout(() => { if (!finished && !stopped) setRendering(true); }, 250);
+    const timer = animatedPlayback ? undefined : window.setTimeout(() => { if (!finished && !stopped) setRendering(true); }, 250);
     const renderVector = async (time: number) => {
       const result = await engine.render({ type: 'preview', project: recipe, width: artWidth, height: artHeight, time, quality: sceneQuality },
         rasterPlayback ? undefined : message => { if (!stopped) setProgress(message); });
@@ -224,14 +279,54 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
     let previouslyEmpty: boolean | undefined;
     let previousNotices: Record<string, string> | undefined;
 
+    const publish = (frame: Pick<VectorScene, 'empty' | 'notices'>, time: number) => {
+      if (previouslyEmpty !== frame.empty) setFrameEmpty(frame.empty);
+      previouslyEmpty = frame.empty;
+      const noticeKeys = Object.keys(frame.notices);
+      if (!previousNotices || noticeKeys.length !== Object.keys(previousNotices).length ||
+          noticeKeys.some(key => previousNotices?.[key] !== frame.notices[key])) {
+        previousNotices = frame.notices;
+        callbacks.current.onNotices?.(frame.notices);
+      }
+      publishAutomatonFrame(time);
+    };
+
     const draw = async () => {
       if (stopped) return;
       try {
-        if (!rasterPlayback) { await renderVector(poseTime); return; }
-        if (document.hidden) return;
+        if (!gpu && !rasterPlayback) { await renderVector(poseTime); return; }
+        if (animatedPlayback && document.hidden) return;
         const { viewport: requested, zoom } = activeCamera.current;
-        const time = discretePlayback ? automatonGeneration(readDiscreteClock()) / AUTOMATON_GENERATIONS_PER_SECOND : clock.current;
-        if (discretePlayback && time === lastAutomatonFrame && requested === lastDrawnCamera) return;
+        const time = !animatedPlayback ? poseTime
+          : discretePlayback ? automatonGeneration(readDiscreteClock()) / AUTOMATON_GENERATIONS_PER_SECOND : clock.current;
+        if (discretePlayback && time === lastAutomatonFrame && (gpu || requested === lastDrawnCamera)) return;
+        if (gpu) {
+          let pose = gpuPose.current;
+          const cropped = animatedPlayback && !discretePlayback && zoom >= 2;
+          const rotation = (animatedPlayback ? time : clock.current) * speed;
+          if (pose?.recipe !== recipe || pose.time !== time || pose.quality !== sceneQuality || pose.cropped !== cropped) {
+            // Keep a buffer around the viewport so the presented geometry can follow a drag.
+            const margin = 96;
+            const view = cropped ? { rotation: rotation * Math.PI / 180, viewport: { ...requested,
+              x: requested.x + margin, y: requested.y + margin, width: requested.width + 2 * margin,
+              height: requested.height + 2 * margin, density: devicePixelRatio } } : undefined;
+            const geometry = await engine.drawGeometry(recipe, time, sceneQuality, view);
+            if (stopped || (animatedPlayback && document.hidden)) return;
+            if (!geometry) { disableGpu.current(); return; }
+            await gpu.draw(geometry, artWidth, artHeight, background, rotation);
+            if (stopped) return;
+            const empty = cropped ? (pose?.recipe === recipe && pose.empty && geometry.empty) : geometry.empty;
+            pose = { recipe, time, quality: sceneQuality, cropped, empty, notices: geometry.notices };
+            gpuPose.current = pose;
+          }
+          if (animatedPlayback) presentedTime.current = time;
+          gpu.canvas.hidden = false;
+          if (!finished) {
+            setShowGpu(true); setShowFrame(false); setScene(null); setRendering(false); finished = true;
+          }
+          publish(pose, time);
+          return;
+        }
         if (!canvasUnavailable.current) {
           // A little extra coverage lets the last bitmap follow a drag without exposing its edge.
           const margin = zoom >= 2 ? deepZoomMargin : 0;
@@ -269,15 +364,7 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
               presentedTime.current = time;
               positionCanvas();
               if (!finished) { setShowFrame(true); setRendering(false); finished = true; }
-              if (previouslyEmpty !== frame.empty) setFrameEmpty(frame.empty);
-              previouslyEmpty = frame.empty;
-              const noticeKeys = Object.keys(frame.notices);
-              if (!previousNotices || noticeKeys.length !== Object.keys(previousNotices).length ||
-                  noticeKeys.some(key => previousNotices?.[key] !== frame.notices[key])) {
-                previousNotices = frame.notices;
-                callbacks.current.onNotices?.(frame.notices);
-              }
-              publishAutomatonFrame(time);
+              publish(frame, time);
               return;
             }
           }
@@ -287,6 +374,7 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
         lastDrawnCamera = requested;
       } catch (error) {
         if (!stopped && !(error instanceof Error && error.name === 'AbortError')) {
+          if (gpu) { disableGpu.current(); return; }
           callbacks.current.onError(error instanceof Error ? error.message : 'Preview failed.');
           stop(); setRendering(false);
         }
@@ -317,7 +405,7 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
       const time = readDiscreteClock();
       const generation = automatonGeneration(time);
       const displayedTime = generation / AUTOMATON_GENERATIONS_PER_SECOND;
-      if (lastAutomatonFrame !== displayedTime || lastDrawnCamera !== activeCamera.current.viewport) {
+      if (lastAutomatonFrame !== displayedTime || (!gpu && lastDrawnCamera !== activeCamera.current.viewport)) {
         callback = requestAnimationFrame(run);
       } else if (generation < LAST_AUTOMATON_GENERATION) {
         const nextTime = (generation + 1) / AUTOMATON_GENERATIONS_PER_SECOND;
@@ -331,18 +419,18 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
       const start = performance.now();
       try { await draw(); } finally {
         drawing = false;
-        if (rasterPlayback && !discretePlayback) {
+        if (animatedPlayback && !discretePlayback) {
           // Leave idle time proportional to the time spent rendering and presenting the frame.
           if (!document.hidden && start >= visibleSince) {
             const cost = performance.now() - start;
             nextFrameAt = start + Math.max(playbackInterval, cost / playbackWorkFraction);
           }
-        } else if (!stopped && rasterPlayback && discretePlayback && !document.hidden) {
+        } else if (!stopped && animatedPlayback && discretePlayback && !document.hidden) {
           scheduleGeneration();
         }
       }
     };
-    if (rasterPlayback && !discretePlayback) requestDisplayFrame.current = () => {
+    if (animatedPlayback && !discretePlayback) requestDisplayFrame.current = () => {
       if (drawing || document.hidden || (rotating && canvasUnavailable.current && finished)) return;
       if (performance.now() + 0.5 < nextFrameAt) return;
       void run();
@@ -353,11 +441,11 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
       cancelAnimationFrame(callback);
       callback = requestAnimationFrame(run);
     };
-    if (rasterPlayback) document.addEventListener('visibilitychange', resume);
-    if (rasterPlayback && discretePlayback) void run();
-    else if (!rasterPlayback) callback = requestAnimationFrame(run);
+    if (animatedPlayback) document.addEventListener('visibilitychange', resume);
+    if (animatedPlayback && discretePlayback) void run();
+    else if (!animatedPlayback) callback = requestAnimationFrame(run);
     return stop;
-  }, [recipe, frameRecipe, poseTime, sceneQuality, rotating, rasterPlayback, containsAutomaton, discretePlayback, artWidth, artHeight, clock, speed, presentedTime, readDiscreteClock, positionCanvas]);
+  }, [recipe, frameRecipe, poseTime, sceneQuality, rotating, rasterPlayback, animatedPlayback, containsAutomaton, discretePlayback, artWidth, artHeight, background, clock, speed, presentedTime, readDiscreteClock, positionCanvas, gpu]);
 
   const moveView = useCallback((next: View) => {
     const previous = pendingView.current;
@@ -467,7 +555,7 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
       {(rasterPlayback || showFrame) && <canvas ref={canvas} className="artwork-playback" aria-hidden="true" hidden={!showFrame} />}
       <svg ref={artwork} className="artwork" xmlns="http://www.w3.org/2000/svg" viewBox={`${width / 2 - width / (2 * rasterZoom)} ${height / 2 - height / (2 * rasterZoom)} ${width / rasterZoom} ${height / rasterZoom}`} role="img" aria-label={`${project.name}, a generative arithmetic composition`} style={{ width, height }}>
         <g transform={`translate(${frameX} ${frameY}) scale(${fit})`}>
-          <g visibility={showFrame ? 'hidden' : undefined}>
+          <g visibility={showFrame || showGpu ? 'hidden' : undefined}>
             <rect width={artWidth} height={artHeight} fill={project.background} />
             <g ref={rotationGroup}><VectorArtwork scene={scene} width={artWidth} height={artHeight} /></g>
           </g>
@@ -479,7 +567,7 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
         </g>
       </svg>
       {rendering && <div className="render-status" role="status"><span>{progress}</span><button className="button secondary" onClick={() => { cancelPreview.current(); setRendering(false); }}>Cancel render</button></div>}
-      {!rendering && (showFrame ? frameEmpty : scene?.empty) && <span className="empty-artwork">{containsAutomaton
+      {!rendering && (showFrame || showGpu ? frameEmpty : scene?.empty) && <span className="empty-artwork">{containsAutomaton
         ? 'No marks at this generation. Try another generation or lower the cutout threshold.'
         : 'Add an enabled source to start weaving.'}</span>}
     </div>

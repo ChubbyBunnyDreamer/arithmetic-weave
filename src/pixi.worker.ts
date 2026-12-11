@@ -1,0 +1,28 @@
+/// <reference lib="webworker" />
+import { PixiArtwork } from './lib/pixi-artwork';
+import type { FrameViewport, GeometryScene } from './lib/render';
+
+type View = { camera: FrameViewport; rotation: number };
+export type PixiCommand = { type: 'init'; canvas: OffscreenCanvas }
+  | ({ type: 'view' } & View)
+  | ({ type: 'draw'; scene: GeometryScene; width: number; height: number; background: string } & View);
+export type PixiReply = { id: number; error?: string };
+
+const worker = self as unknown as DedicatedWorkerGlobalScope;
+let artwork: PixiArtwork;
+worker.onmessage = async ({ data }: MessageEvent<PixiCommand & { id: number }>) => {
+  const { id } = data;
+  try {
+    if (data.type === 'init') {
+      artwork = await PixiArtwork.create(data.canvas);
+      data.canvas.addEventListener('webglcontextlost', () => worker.postMessage({ id: 0, error: 'WebGL context lost.' }));
+    } else if (data.type === 'view') artwork.setView(data.camera, data.rotation);
+    else {
+      artwork.setView(data.camera, data.rotation, false);
+      artwork.draw(data.scene, data.width, data.height, data.background);
+    }
+    worker.postMessage({ id });
+  } catch (error) {
+    worker.postMessage({ id, error: error instanceof Error ? error.message : 'PixiJS rendering failed.' });
+  }
+};

@@ -1,19 +1,21 @@
 /// <reference lib="webworker" />
-import { buildScene, drawFrame, type FrameViewport, type VectorScene } from './lib/render';
+import { buildGeometry, buildScene, drawFrame, type FrameViewport, type GeometryScene, type VectorScene } from './lib/render';
 import { svgDocument } from './lib/svg';
 import type { Project } from './lib/model';
 
 export type RenderRequest = { id: number; type: 'preview' | 'export' | 'svg'; project: Project; width: number; height: number; time: number; quality: number; transparent?: boolean };
 export type FrameRequest = { id: number; type: 'frame'; project?: Project; viewport: FrameViewport; time: number };
+export type GeometryRequest = { id: number; type: 'geometry'; project?: Project; time: number; quality: number;
+  view?: { viewport: FrameViewport; rotation: number } };
 export type RenderResponse = {
-  id: number; scene?: VectorScene; blob?: Blob; error?: string; fallback?: boolean; cancelled?: boolean; progress?: string;
+  id: number; scene?: VectorScene; geometry?: GeometryScene; blob?: Blob; error?: string; fallback?: boolean; cancelled?: boolean; progress?: string;
   frame?: Pick<VectorScene, 'notices' | 'empty'> & { bitmap: ImageBitmap };
 };
 let latest = 0;
 let frameProject: Project | undefined;
 let frameContext: OffscreenCanvasRenderingContext2D | null | undefined;
 const worker = self as unknown as DedicatedWorkerGlobalScope;
-worker.onmessage = async ({ data }: MessageEvent<RenderRequest | FrameRequest | { type: 'cancel'; id: number }>) => {
+worker.onmessage = async ({ data }: MessageEvent<RenderRequest | FrameRequest | GeometryRequest | { type: 'cancel'; id: number }>) => {
   latest = data.id;
   if (data.type === 'cancel') return;
   const { id, time } = data;
@@ -26,6 +28,14 @@ worker.onmessage = async ({ data }: MessageEvent<RenderRequest | FrameRequest | 
     if (latest !== id) throw new DOMException('Render cancelled', 'AbortError');
   };
   try {
+    if (data.type === 'geometry') {
+      if (data.project) frameProject = data.project;
+      if (!frameProject) { worker.postMessage({ id }); return; }
+      const geometry = await buildGeometry(frameProject, data, { checkpoint }, data.view);
+      await checkpoint();
+      worker.postMessage({ id, geometry }, geometry.layers.flatMap(layer => layer.paths.map(path => path.commands.buffer)));
+      return;
+    }
     if (data.type === 'frame') {
       if (data.project) frameProject = data.project;
       if (frameContext === undefined) {

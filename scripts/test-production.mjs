@@ -32,4 +32,17 @@ try {
     console.log(`Production subdirectory verified: ${mobile ? 'mobile' : 'desktop'}, ${paths} SVG paths, no failed assets.`);
     await context.close();
   }
+  const gpuPage = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+  const gpuErrors = [];
+  gpuPage.on('pageerror', error => gpuErrors.push(error.message));
+  await gpuPage.addInitScript(() => {
+    const getExtension = WebGL2RenderingContext.prototype.getExtension;
+    WebGL2RenderingContext.prototype.getExtension = function (name) {
+      return name === 'WEBGL_debug_renderer_info' ? null : getExtension.call(this, name);
+    };
+  });
+  await gpuPage.goto('http://127.0.0.1:5190/arithmetic-weave/');
+  await gpuPage.locator('.artwork-gpu').waitFor();
+  assert.deepEqual(gpuErrors, []);
+  console.log('Production PixiJS worker verified under the GitHub Pages subdirectory.');
 } finally { await browser?.close(); await new Promise(resolve => server.httpServer.close(resolve)); }
