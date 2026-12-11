@@ -4,6 +4,7 @@ import react from '@vitejs/plugin-react';
 export default defineConfig({
   plugins: [react()],
   base: './',
+  optimizeDeps: { include: ['pixi.js', 'pixi.js/advanced-blend-modes'] },
   worker: { format: 'es' },
   test: { include: ['tests/**/*.test.ts'] },
 });
