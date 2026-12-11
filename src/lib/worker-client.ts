@@ -49,9 +49,9 @@ export class Renderer {
     if (!this.worker) return this.fallback(full, progress);
     return this.request(full, progress);
   }
-  async drawFrame(project: RenderRequest['project'], viewport: FrameViewport, time: number, detail: number, acceptsFrame?: () => boolean) {
+  async drawFrame(project: RenderRequest['project'], viewport: FrameViewport, time: number, acceptsFrame?: () => boolean) {
     if (!this.worker) return;
-    const request: FrameRequest = { id: ++this.nextId, type: 'frame', viewport, time, detail };
+    const request: FrameRequest = { id: ++this.nextId, type: 'frame', viewport, time };
     if (this.frameProject !== project) request.project = project;
     this.frameProject = project;
     return (await this.request(request, undefined, acceptsFrame)).frame;

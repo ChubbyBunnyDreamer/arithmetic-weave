@@ -82,8 +82,7 @@ export default function App() {
 
   const patchLayer = (patch: Partial<Layer>) => edit(p => ({ ...p, layers: p.layers.map(l => l.id === layer.id ? { ...l, ...patch } : l) }));
   const patchMotion = (patch: Partial<Project['motion']>) => edit(p => ({ ...p, motion: { ...p.motion, ...patch } }));
-  const captureTime = useCallback((time: number) => playing && hasVisibleAutomaton ? presentedTime.current ?? time : clock.current,
-    [playing, hasVisibleAutomaton]);
+  const captureTime = useCallback((time: number) => playing ? presentedTime.current ?? time : clock.current, [playing]);
   const snapshot = useCallback((): Project => ({ ...project, motion: { ...project.motion, time: captureTime(project.motion.time) } }), [project, captureTime]);
   const save = useCallback(() => {
     const active = document.activeElement;
@@ -122,7 +121,6 @@ export default function App() {
   };
   const pause = () => seek(captureTime(project.motion.time));
   const onAutomatonFrame = (time: number, finished: boolean) => {
-    presentedTime.current = time;
     setPresentedGeneration(automatonGeneration(time));
     if (playing && finished) seek(time);
   };
@@ -214,7 +212,7 @@ export default function App() {
         <div className="stage" style={{ '--art-background': project.background } as React.CSSProperties}>
           <div className="stage-caption"><span className="eyebrow">THE BEAUTY BETWEEN NUMBERS</span><span className="stage-subtitle">A little structure. Infinite possibility.</span></div>
           <div className="stage-format"><span>{project.aspect === 'square' ? '1:1' : project.aspect === 'portrait' ? '3:4' : '4:3'}</span><Square size={12} /></div>
-          <Artboard key={ready ? 'ready' : 'restoring'} editing={editing} onNotices={updateNotices} project={project} playing={playing} clock={clock} onError={notify} onFrame={updatePlayhead} onAutomatonFrame={onAutomatonFrame} />
+          <Artboard key={ready ? 'ready' : 'restoring'} editing={editing} onNotices={updateNotices} project={project} playing={playing} clock={clock} presentedTime={presentedTime} onError={notify} onFrame={updatePlayhead} onAutomatonFrame={onAutomatonFrame} />
           <div className="stage-footnote"><span className="formula-label">{visiblePrimes.length ? visiblePrimes.map(p => `p ${p}`).join(' / ') : project.layers.some(l => l.visible) ? 'Procedural field' : 'All layers hidden'}</span><span>{project.layers.filter(l => l.visible).length} {project.layers.filter(l => l.visible).length === 1 ? 'layer' : 'layers'} · seed {project.seed}</span></div>
           <button className={`play-button ${playing ? 'playing' : ''}`} onClick={togglePlayback} aria-label={playing ? 'Pause animation' : 'Play animation'} title={playing ? 'Pause animation' : 'Play animation'}>{playing ? <Pause size={16} fill="currentColor" /> : <Play size={16} fill="currentColor" />}<span>{playing ? 'Pause' : 'Bring it to life'}</span></button>
         </div>

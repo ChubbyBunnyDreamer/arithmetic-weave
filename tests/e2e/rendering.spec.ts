@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { createLayer, createSource } from '../../src/lib/model';
 import { freshPreset } from '../../src/lib/presets';
+import type { VectorScene } from '../../src/lib/render';
 
 test('zooms at the wheel pointer and keeps zoom within the toolbar limits', async ({ page, isMobile }) => {
   test.skip(isMobile, 'The mobile project exercises touch gestures.');
@@ -180,15 +181,18 @@ test('rotation-only playback moves the artwork without requesting new geometry e
     name: 'rotation.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(p))
   });
   await expect(page.locator('.artwork path').first()).toBeAttached();
-  await page.getByRole('button', { name: 'Play animation', exact: true }).click();
   const group = page.locator('.artwork g[transform^="rotate("]').first();
-  // Wait for the playback geometry and the serial thumbnail queue to settle.
+  const path = group.locator('path').first();
+  const original = await path.getAttribute('d');
+  await page.getByRole('button', { name: 'Play animation', exact: true }).click();
+  // Wait for the serial thumbnail queue to settle.
   await expect.poll(async () => {
     const first = await page.locator('html').getAttribute('data-previews');
     const before = await group.getAttribute('transform');
     await page.waitForTimeout(300);
     return first === await page.locator('html').getAttribute('data-previews') && before !== await group.getAttribute('transform');
   }).toBe(true);
+  await expect(path).toHaveAttribute('d', original!);
   await page.getByRole('button', { name: 'Pause animation', exact: true }).click();
   const paused = await group.getAttribute('transform');
   await page.waitForTimeout(150);
@@ -222,9 +226,14 @@ test('pans an in-flight animation at 400% and discards obsolete frames on zoom a
         });
       }
       postMessage(message: any, ...args: any[]) {
+        const { dataset } = document.documentElement;
         if (message?.type === 'cancel') {
-          const root = document.documentElement;
-          root.dataset.frameCancels = String(Number(root.dataset.frameCancels ?? 0) + 1);
+          dataset.frameCancels = String(Number(dataset.frameCancels ?? 0) + 1);
+        } else if (message?.type === 'frame') {
+          dataset.previousFrameTime = dataset.requestedFrameTime;
+          dataset.requestedFrameTime = String(message.time);
+        } else if (message?.type === 'preview' && dataset.holdFrame === 'held') {
+          dataset.pausedPreviewTime = String(message.time);
         }
         return Reflect.apply(NativeWorker.prototype.postMessage, this, [message, ...args]);
       }
@@ -273,9 +282,12 @@ test('pans an in-flight animation at 400% and discards obsolete frames on zoom a
   await expect(root).toHaveAttribute('data-late-bitmap-closed', 'false');
 
   await hold();
+  const displayedTime = await root.getAttribute('data-previous-frame-time');
   await page.getByRole('button', { name: 'Pause animation', exact: true }).click();
   await expect(canvas).toBeHidden();
   await expect(paths.first()).toBeVisible();
+  expect(Number(displayedTime)).toBeGreaterThan(0);
+  await expect(root).toHaveAttribute('data-paused-preview-time', displayedTime!);
   expect(await curveCount()).toBe(fullCurves);
   await release();
   await expect(canvas).toBeHidden();
@@ -284,10 +296,12 @@ test('pans an in-flight animation at 400% and discards obsolete frames on zoom a
 test('culls offscreen preview strokes within raster antialiasing tolerance', async ({ page }) => {
   await page.goto('/');
   const result = await page.evaluate(async () => {
-    const renderPath = '/src/lib/render.ts', presetsPath = '/src/lib/presets.ts';
-    const { drawFrame } = await import(renderPath);
+    const renderPath = '/src/lib/render.ts', presetsPath = '/src/lib/presets.ts', svgPath = '/src/lib/svg.ts';
+    const { buildScene, drawFrame } = await import(renderPath);
     const { freshPreset } = await import(presetsPath);
+    const { svgDocument } = await import(svgPath);
     const project = freshPreset(3); // Orchid Nocturne combines contours and threads.
+    for (const layer of project.layers) layer.detail = 40;
     const nativePath = window.Path2D;
     let segments = 0;
     window.Path2D = class extends nativePath {
@@ -298,7 +312,7 @@ test('culls offscreen preview strokes within raster antialiasing tolerance', asy
     };
     const work = { checkpoint: async () => {} };
     try {
-      const local = { width: 320, height: 240, density: 1, artWidth: 1000, artHeight: 1000, x: -450, y: -640, scale: 1.6 };
+      const local = { width: 320, height: 240, density: 1, artWidth: 1000, artHeight: 1000, x: -510, y: -710, scale: 1.75 };
       const time = 1.25;
       const staticPose = structuredClone(project);
       const twist = Math.sin(time * project.motion.speed * 0.05) * project.motion.amplitude;
@@ -306,28 +320,48 @@ test('culls offscreen preview strokes within raster antialiasing tolerance', asy
       staticPose.motion.twist = false;
       const cropped = new OffscreenCanvas(local.width, local.height).getContext('2d')!;
       const reference = new OffscreenCanvas(local.width, local.height).getContext('2d')!;
-      await drawFrame(cropped, project, local, time, 22, work);
+      await drawFrame(cropped, project, local, time, work);
       const visibleSegments = segments;
       segments = 0;
-      await drawFrame(reference, staticPose, local, time, 22, work);
+      await drawFrame(reference, staticPose, local, time, work);
+      const fullSegments = segments;
+      const scene: VectorScene = await buildScene(project, { time }, work);
+      const stillSegments = scene.layers.flatMap(layer => layer.paths)
+        .reduce((count, path) => count + (path.d.match(/C/g)?.length ?? 0), 0);
+      const svg = svgDocument(scene, project, local.artWidth, local.artHeight).replace(
+        'width="1000" height="1000" viewBox="0 0 1000 1000"',
+        `width="${local.width}" height="${local.height}" viewBox="${-local.x / local.scale} ${-local.y / local.scale} ${local.width / local.scale} ${local.height / local.scale}"`,
+      );
+      const still = new OffscreenCanvas(local.width, local.height).getContext('2d')!;
+      const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
+      try {
+        const image = new Image();
+        image.src = url;
+        await image.decode();
+        still.drawImage(image, 0, 0);
+      } finally { URL.revokeObjectURL(url); }
+      const stillPixels = still.getImageData(0, 0, local.width, local.height).data;
       const smallPixels = cropped.getImageData(0, 0, local.width, local.height).data;
       const referencePixels = reference.getImageData(0, 0, local.width, local.height).data;
-      let changedChannels = 0, maxDifference = 0;
+      let changedChannels = 0, maxDifference = 0, stillDifference = 0;
       for (let i = 0; i < smallPixels.length; i++) {
         const difference = Math.abs(smallPixels[i] - referencePixels[i]);
         if (difference) changedChannels++;
         maxDifference = Math.max(maxDifference, difference);
+        stillDifference += Math.abs(smallPixels[i] - stillPixels[i]);
       }
-      return { visibleSegments, fullSegments: segments, changedChannels, maxDifference };
+      return { visibleSegments, fullSegments, stillSegments, changedChannels, maxDifference, meanStillDifference: stillDifference / smallPixels.length };
     } finally { window.Path2D = nativePath; }
   });
   expect(result.visibleSegments).toBeGreaterThan(0);
+  expect(result.fullSegments).toBe(result.stillSegments);
   expect(result.visibleSegments).toBeLessThan(result.fullSegments / 2);
   expect(result.changedChannels).toBeLessThan(320 * 240 * 4 * 0.001);
   expect(result.maxDifference).toBeLessThanOrEqual(8);
+  expect(result.meanStillDifference).toBeLessThan(1);
 });
 
-test('caps continuous previews at 400% and slows down after an expensive frame', async ({ page }) => {
+test('renders at display resolution at 400% and slows down after an expensive frame', async ({ page }) => {
   await page.route(/\/src\/render\.worker\.ts\?.*worker_file/, async route => {
     const response = await route.fetch();
     await route.fulfill({ response, body: `
@@ -356,8 +390,10 @@ test('caps continuous previews at 400% and slows down after an expensive frame',
         const count = Number(stats.rasterRequests ?? 0) + 1;
         stats.rasterRequests = String(count);
         if (!onDisplayTick) stats.unsyncedRequest = 'true';
-        const span = Math.max(width, height) * density;
-        stats.maxRasterSpan = String(Math.max(span, Number(stats.maxRasterSpan ?? 0)));
+        const host = document.querySelector('.artboard-host')!;
+        if (width !== host.clientWidth + 64 || height !== host.clientHeight + 64 || density !== devicePixelRatio) {
+          stats.wrongRasterSize = 'true';
+        }
         const now = performance.now();
         if (count > 1) {
           const gap = now - lastRequest;
@@ -370,6 +406,11 @@ test('caps continuous previews at 400% and slows down after an expensive frame',
     };
   });
   await page.goto('/');
+  const project = freshPreset();
+  for (const layer of project.layers) layer.detail = 32;
+  await page.getByLabel('Open project file').setInputFiles({
+    name: 'playback.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(project)),
+  });
   await page.locator('.artwork path').first().waitFor();
   for (let i = 0; i < 8; i++) await page.getByRole('button', { name: 'Zoom in', exact: true }).click();
   await expect(page.getByRole('button', { name: '400%', exact: true })).toBeVisible();
@@ -377,7 +418,7 @@ test('caps continuous previews at 400% and slows down after an expensive frame',
   const root = page.locator('html');
   await expect.poll(async () => Number(await root.getAttribute('data-raster-requests'))).toBeGreaterThan(12);
   expect(await root.getAttribute('data-unsynced-request')).toBeNull();
-  expect(Number(await root.getAttribute('data-max-raster-span'))).toBeLessThanOrEqual(640.01);
+  expect(await root.getAttribute('data-wrong-raster-size')).toBeNull();
   expect(Number(await root.getAttribute('data-min-frame-gap'))).toBeGreaterThanOrEqual(32);
   expect(Number(await root.getAttribute('data-slow-frame-gap'))).toBeGreaterThanOrEqual(225);
 });

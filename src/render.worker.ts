@@ -4,7 +4,7 @@ import { svgDocument } from './lib/svg';
 import type { Project } from './lib/model';
 
 export type RenderRequest = { id: number; type: 'preview' | 'export' | 'svg'; project: Project; width: number; height: number; time: number; quality: number; transparent?: boolean };
-export type FrameRequest = { id: number; type: 'frame'; project?: Project; viewport: FrameViewport; time: number; detail: number };
+export type FrameRequest = { id: number; type: 'frame'; project?: Project; viewport: FrameViewport; time: number };
 export type RenderResponse = {
   id: number; scene?: VectorScene; blob?: Blob; error?: string; fallback?: boolean; cancelled?: boolean; progress?: string;
   frame?: Pick<VectorScene, 'notices' | 'empty'> & { bitmap: ImageBitmap };
@@ -33,13 +33,13 @@ worker.onmessage = async ({ data }: MessageEvent<RenderRequest | FrameRequest | 
           ? new OffscreenCanvas(1, 1).getContext('2d') : null;
       }
       if (!frameContext || !frameProject) { worker.postMessage({ id }); return; }
-      const { viewport, detail } = data;
+      const { viewport } = data;
       const { canvas } = frameContext;
       const width = Math.max(1, Math.round(viewport.width * viewport.density));
       const height = Math.max(1, Math.round(viewport.height * viewport.density));
       if (canvas.width !== width) canvas.width = width;
       if (canvas.height !== height) canvas.height = height;
-      const frame = await drawFrame(frameContext, frameProject, viewport, time, detail, { checkpoint });
+      const frame = await drawFrame(frameContext, frameProject, viewport, time, { checkpoint });
       await checkpoint();
       const bitmap = canvas.transferToImageBitmap();
       try { worker.postMessage({ id, frame: { ...frame, bitmap } }, [bitmap]); }

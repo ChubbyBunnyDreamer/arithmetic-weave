@@ -24,8 +24,9 @@ function anchoredView(start: View, factor: number, from: Point, to: Point = from
   return { zoom, x: to.x - (from.x - start.x) * ratio, y: to.y - (from.y - start.y) * ratio };
 }
 
-export default function Artboard({ project, playing, editing, clock, onError, onFrame, onAutomatonFrame, onNotices }: {
+export default function Artboard({ project, playing, editing, clock, presentedTime, onError, onFrame, onAutomatonFrame, onNotices }: {
   project: Project; playing: boolean; editing: boolean; clock: MutableRefObject<number>;
+  presentedTime: MutableRefObject<number | null>;
   onError: (message: string) => void; onFrame: (time: number) => void;
   onAutomatonFrame: (time: number, finished: boolean) => void; onNotices?: (notices: Record<string, string>) => void;
 }) {
@@ -44,8 +45,6 @@ export default function Artboard({ project, playing, editing, clock, onError, on
   const requestDisplayFrame = useRef<(() => void) | null>(null);
   const [showFrame, setShowFrame] = useState(false), [frameEmpty, setFrameEmpty] = useState(false);
   const settled = useRef<{ recipe: Project; time: number; quality: number; scene: VectorScene } | null>(null);
-  const rotationPreview = useRef<{ recipe: Project; scene: VectorScene } | null>(null);
-  const waitingForRotation = useRef(false);
   const canvasUnavailable = useRef(false);
   const [scene, setScene] = useState<VectorScene | null>(null), [progress, setProgress] = useState('Weaving your composition…');
   const rotationGroup = useRef<SVGGElement>(null);
@@ -149,9 +148,10 @@ export default function Artboard({ project, playing, editing, clock, onError, on
       const elapsed = Math.max(0, now - last);
       clock.current += elapsed / 1000;
       last = now;
-      if (speed && !waitingForRotation.current && (!canvas.current || canvasUnavailable.current)
+      if (speed && !changesWithTime && (!canvas.current || canvasUnavailable.current)
         && now - lastRotationFrame + 0.5 >= playbackInterval) {
         position();
+        presentedTime.current = clock.current;
         lastRotationFrame = now;
       }
       if (now - notified >= 250) { callbacks.current.onFrame(clock.current); notified = now; }
@@ -162,7 +162,7 @@ export default function Artboard({ project, playing, editing, clock, onError, on
     document.addEventListener('visibilitychange', resume);
     frame = requestAnimationFrame(tick);
     return () => { cancelAnimationFrame(frame); document.removeEventListener('visibilitychange', resume); };
-  }, [playing, speed, clock, artWidth, artHeight, project.motion.time, discretePlayback, readDiscreteClock]);
+  }, [playing, speed, clock, presentedTime, artWidth, artHeight, project.motion.time, changesWithTime, discretePlayback, readDiscreteClock]);
 
   const poseTime = changesWithTime ? motion.time : 0;
   const twistSpeed = twist ? motion.speed : 0;
@@ -179,24 +179,13 @@ export default function Artboard({ project, playing, editing, clock, onError, on
   // At deep zoom, even rotating prebuilt SVG paths can trigger expensive
   // rasterization. The worker reuses the same paths and clips to the viewport.
   const rasterPlayback = playing && (changesWithTime || (rotating && zoomLevel >= 2 && participates.length > 0));
-  const frameBudget = useRef<{ recipe: Project; detail: number; resolution: number } | null>(null);
-  const sceneQuality = editing ? participates.reduce((quality, layer) => Math.max(quality, layer.detail / 38), 1) : 1;
-  const rotationQuality = participates.reduce((quality, layer) => Math.max(quality, layer.detail / 42), 1);
+  const sceneQuality = editing && !playing ? participates.reduce((quality, layer) => Math.max(quality, layer.detail / 38), 1) : 1;
 
   useLayoutEffect(() => {
     const engine = renderer.current;
     if (!engine) return;
     const saved = settled.current?.recipe === recipe ? settled.current : null;
-    const cachedRotation = rotationPreview.current?.recipe === recipe ? rotationPreview.current.scene : null;
-    const denseRotation = rotating && !rasterPlayback && (cachedRotation !== null || !saved
-      || saved.scene.layers.reduce((size, layer) => layer.paths.reduce((chars, path) => chars + path.d.length, size), 0) > 500_000);
-    if (denseRotation && cachedRotation) {
-      setScene(cachedRotation);
-      setShowFrame(false);
-      setRendering(false);
-      return;
-    }
-    if (!rasterPlayback && !denseRotation && saved?.time === poseTime && saved.quality === sceneQuality) {
+    if (!rasterPlayback && saved?.time === poseTime && saved.quality === sceneQuality) {
       setScene(saved.scene);
       setShowFrame(false);
       setRendering(false);
@@ -204,7 +193,6 @@ export default function Artboard({ project, playing, editing, clock, onError, on
       if (containsAutomaton) callbacks.current.onAutomatonFrame(poseTime, false);
       return;
     }
-    waitingForRotation.current = !!denseRotation;
     let stopped = false, callback = 0, wake = 0, finished = false;
     let nextFrameAt = 0, visibleSince = 0;
     let lastAutomatonFrame: number | undefined;
@@ -217,14 +205,15 @@ export default function Artboard({ project, playing, editing, clock, onError, on
       callbacks.current.onAutomatonFrame(time, finalFrame);
     };
     const timer = rasterPlayback ? undefined : window.setTimeout(() => { if (!finished && !stopped) setRendering(true); }, 250);
-    const renderVector = async (time: number, quality: number) => {
-      const result = await engine.render({ type: 'preview', project: recipe, width: artWidth, height: artHeight, time, quality },
+    const renderVector = async (time: number) => {
+      const result = await engine.render({ type: 'preview', project: recipe, width: artWidth, height: artHeight, time, quality: sceneQuality },
         rasterPlayback ? undefined : message => { if (!stopped) setProgress(message); });
       if (stopped || !result.scene) return;
-      if (denseRotation) {
-        rotationPreview.current = { recipe, scene: result.scene };
-        waitingForRotation.current = false;
-      } else if (!rasterPlayback) settled.current = { recipe, time, quality, scene: result.scene };
+      if (!rasterPlayback) settled.current = { recipe, time, quality: sceneQuality, scene: result.scene };
+      else {
+        rotationGroup.current?.setAttribute('transform', `rotate(${time * speed} ${artWidth / 2} ${artHeight / 2})`);
+        presentedTime.current = time;
+      }
       setScene(result.scene);
       setShowFrame(false);
       callbacks.current.onNotices?.(result.scene.notices);
@@ -232,27 +221,15 @@ export default function Artboard({ project, playing, editing, clock, onError, on
       finished = true; setRendering(false);
     };
 
-    let playbackDetail = 0, resolution = 1, cheapFrames = 0, slowFrames = 0;
     let previouslyEmpty: boolean | undefined;
     let previousNotices: Record<string, string> | undefined;
-    const maxDetail = Math.min(discretePlayback ? 128 : 48, participates.reduce((max, layer) => Math.max(max, layer.detail), 16));
-    const minDetail = Math.min(maxDetail, discretePlayback ? 16 : 12);
-    if (rasterPlayback) {
-      const startDetail = discretePlayback ? Math.min(96, maxDetail)
-        : participates.some(layer => layer.style === 'contours' && layer.contours >= 8) ? 20 : 26;
-      const initialDetail = Math.max(minDetail, Math.round(startDetail / Math.sqrt(Math.max(1, participates.length / 2))));
-      const previous = frameBudget.current?.recipe === frameRecipe ? frameBudget.current : null;
-      playbackDetail = Math.min(maxDetail, previous?.detail ?? initialDetail);
-      resolution = previous?.resolution ?? 1;
-    }
 
     const draw = async () => {
       if (stopped) return;
       try {
-        if (!rasterPlayback) { await renderVector(poseTime, denseRotation ? rotationQuality : sceneQuality); return; }
+        if (!rasterPlayback) { await renderVector(poseTime); return; }
         if (document.hidden) return;
         const { viewport: requested, zoom } = activeCamera.current;
-        const now = performance.now();
         const time = discretePlayback ? automatonGeneration(readDiscreteClock()) / AUTOMATON_GENERATIONS_PER_SECOND : clock.current;
         if (discretePlayback && time === lastAutomatonFrame && requested === lastDrawnCamera) return;
         if (!canvasUnavailable.current) {
@@ -262,9 +239,8 @@ export default function Artboard({ project, playing, editing, clock, onError, on
             ...requested, width: requested.width + 2 * margin, height: requested.height + 2 * margin,
             x: requested.x + margin, y: requested.y + margin,
           };
-          const pixelSpan = discretePlayback ? 960 : 640;
-          const density = Math.min(window.devicePixelRatio || 1, pixelSpan / Math.max(frameCamera.width, frameCamera.height)) * resolution;
-          const frame = await engine.drawFrame(frameRecipe, { ...frameCamera, density }, time, playbackDetail, () => {
+          const density = window.devicePixelRatio || 1;
+          const frame = await engine.drawFrame(frameRecipe, { ...frameCamera, density }, time, () => {
             const current = activeCamera.current.viewport;
             return current.width === requested.width && current.height === requested.height && current.scale === requested.scale;
           });
@@ -290,6 +266,7 @@ export default function Artboard({ project, playing, editing, clock, onError, on
               if (!finished || previous?.height !== frameCamera.height) target.style.height = `${frameCamera.height}px`;
               paintedCamera.current = frameCamera;
               lastDrawnCamera = requested;
+              presentedTime.current = time;
               positionCanvas();
               if (!finished) { setShowFrame(true); setRendering(false); finished = true; }
               if (previouslyEmpty !== frame.empty) setFrameEmpty(frame.empty);
@@ -301,28 +278,12 @@ export default function Artboard({ project, playing, editing, clock, onError, on
                 callbacks.current.onNotices?.(frame.notices);
               }
               publishAutomatonFrame(time);
-              const cost = performance.now() - now;
-              const slow = discretePlayback ? 140 : playbackInterval * playbackWorkFraction;
-              const fast = discretePlayback ? 75 : slow * 0.6;
-              slowFrames = cost > slow ? slowFrames + 1 : Math.max(0, slowFrames - 1);
-              cheapFrames = cost < fast ? cheapFrames + 1 : 0;
-              if (slowFrames >= 4) {
-                if (playbackDetail > minDetail) playbackDetail = Math.max(minDetail, Math.floor(playbackDetail * 0.82));
-                else resolution = Math.max(0.38, resolution * 0.86);
-                slowFrames = 0;
-              } else if (cheapFrames >= (discretePlayback ? 45 : 120)) {
-                if (resolution < 1) resolution = Math.min(1, resolution * 1.15);
-                else playbackDetail = Math.min(maxDetail, playbackDetail + 2);
-                cheapFrames = 0;
-              }
-              frameBudget.current = { recipe: frameRecipe, detail: playbackDetail, resolution };
               return;
             }
           }
           canvasUnavailable.current = true;
         }
-        const detail = participates.reduce((quality, layer) => Math.max(quality, layer.detail / playbackDetail), 1);
-        await renderVector(time, detail);
+        await renderVector(time);
         lastDrawnCamera = requested;
       } catch (error) {
         if (!stopped && !(error instanceof Error && error.name === 'AbortError')) {
@@ -333,7 +294,6 @@ export default function Artboard({ project, playing, editing, clock, onError, on
     };
     function stop() {
       stopped = true;
-      waitingForRotation.current = false;
       clearTimeout(timer);
       clearTimeout(wake);
       cancelAnimationFrame(callback);
@@ -394,10 +354,10 @@ export default function Artboard({ project, playing, editing, clock, onError, on
       callback = requestAnimationFrame(run);
     };
     if (rasterPlayback) document.addEventListener('visibilitychange', resume);
-    if ((rasterPlayback && discretePlayback) || denseRotation) void run();
+    if (rasterPlayback && discretePlayback) void run();
     else if (!rasterPlayback) callback = requestAnimationFrame(run);
     return stop;
-  }, [recipe, frameRecipe, poseTime, sceneQuality, rotating, rotationQuality, rasterPlayback, participates, containsAutomaton, discretePlayback, artWidth, artHeight, clock, readDiscreteClock, positionCanvas]);
+  }, [recipe, frameRecipe, poseTime, sceneQuality, rotating, rasterPlayback, containsAutomaton, discretePlayback, artWidth, artHeight, clock, speed, presentedTime, readDiscreteClock, positionCanvas]);
 
   const moveView = useCallback((next: View) => {
     const previous = pendingView.current;

@@ -324,6 +324,10 @@ async function drawLayer<P extends GeometryPath>(
   await draw(drawing, layer, field, seed, twist, count, work);
 }
 
+function layerDetail(layer: Layer, quality = 1) {
+  return Math.max(layer.style === 'mosaic' ? 16 : 20, Math.floor(layer.detail / quality));
+}
+
 /** Geometry stays in normalized units and is independent of output pixel dimensions. */
 export async function buildScene(project: Project, options: RenderOptions = {}, work: Work = immediate): Promise<VectorScene> {
   const time = options.time ?? project.motion.time;
@@ -342,7 +346,7 @@ export async function buildScene(project: Project, options: RenderOptions = {}, 
         const d = path.toString();
         if (d) paths.push({ d, color, stroke: width > 0, width });
       },
-    }, layer, field, project.seed, twist, Math.max(layer.style === 'mosaic' ? 16 : 20, Math.floor(layer.detail / quality)), work);
+    }, layer, field, project.seed, twist, layerDetail(layer, quality), work);
     scene.layers.push({ id: layer.id, name: layer.name, rotation, scale: layer.scale, opacity: layer.opacity, blend: layer.blend, paths });
     if (paths.length) scene.empty = false;
   }
@@ -373,7 +377,7 @@ function layerViewport(view: FrameViewport, unit: number, rotation: number, padd
 
 export async function drawFrame(
   ctx: OffscreenCanvasRenderingContext2D, project: Project, viewport: FrameViewport,
-  time: number, detail: number, work: Work,
+  time: number, work: Work,
 ) {
   const { artWidth, artHeight, width, height, x, y, scale } = viewport;
   const sx = ctx.canvas.width / width, sy = ctx.canvas.height / height;
@@ -405,7 +409,7 @@ export async function drawFrame(
     Object.assign(notices, layerNotices);
     if (!layer.relations.some(relation => relation.kind === 'source' && relation.enabled)) continue;
     const { rotation, twist } = layerPose(project, layer, time);
-    const count = Math.min(layer.detail, detail);
+    const count = layerDetail(layer);
     const layerUnit = unit * layer.scale;
     const clip = cropAnimatedStrokes && layer.style !== 'mosaic'
       ? layerViewport(viewport, layerUnit, rotation, layer.lineWidth * 0.00075 + 2 / (scale * layerUnit * Math.min(sx, sy)))

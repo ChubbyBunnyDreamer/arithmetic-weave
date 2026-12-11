@@ -48,6 +48,6 @@ The app scales the grid values to drive color and displacement. Relations combin
 - **Mosaic** samples each tile and uses its value to choose a color. A cutout threshold can hide tiles below a chosen value.
 - **Contours** use marching squares. At each level, the renderer finds edge crossings by interpolation, resolves ambiguous saddles using the cell’s average, joins adjacent segments into chains, and smooths each chain into a vector path.
 
-The app computes previews in a web worker and reuses cached fields and geometry when possible. Lattice-only playback requests work at generation boundaries. Animated previews can reduce drawing detail while keeping the lattice calculation at its chosen size. Paused and exported frames use the full drawing settings, and SVG keeps the vectors and recipe together.
+The app computes previews in a web worker and reuses cached fields and geometry when possible. Lattice-only playback requests work at generation boundaries. Playback uses the same drawing detail as the paused artwork and renders the visible area at the display’s pixel density. The frame rate falls when rendering takes longer. SVG exports keep the vectors and recipe together.
 
 [Return to the studio tutorial](MANUAL.md)
