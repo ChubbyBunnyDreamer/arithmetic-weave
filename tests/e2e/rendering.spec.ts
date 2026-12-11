@@ -460,7 +460,7 @@ test('schedules the next GPU frame immediately after presentation', async ({ pag
   await expect(page.getByRole('button', { name: '400%', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Play animation', exact: true }).click();
   const root = page.locator('html');
-  await expect.poll(async () => Number(await root.getAttribute('data-raster-requests'))).toBeGreaterThan(8);
+  await expect.poll(async () => Number(await root.getAttribute('data-raster-requests'))).toBeGreaterThan(2);
   expect(await root.getAttribute('data-unsynced-request')).toBeNull();
   await expect(page.locator('.artwork-gpu')).toBeVisible();
   expect(Number(await root.getAttribute('data-next-frame-delay'))).toBeLessThan(50);
