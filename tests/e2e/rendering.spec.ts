@@ -369,6 +369,15 @@ test('keeps Orchid nocturne zoom gestures smooth without recapturing the snapsho
   expect(serializations).toBe(0);
   await expect(snapshot).toBeVisible();
   await expect(page.locator('.artwork path')).toHaveCount(21);
+
+  // Repeated zoom-in/zoom-out gestures must not derive the next viewBox from
+  // the previous, hidden viewBox. The vector remains cropped only to the host.
+  const zoomPercent = Number((await page.locator('.zoom-value').textContent())?.replace('%', ''));
+  const vectorScale = await page.locator('.artwork').evaluate(element => {
+    const svg = element as SVGSVGElement;
+    return svg.viewBox.baseVal.width / svg.closest('.artboard-host')!.clientWidth;
+  });
+  expect(vectorScale).toBeCloseTo(100 / zoomPercent, 1);
 });
 
 test('renders without worker support and keeps one slider gesture as one undo step', async ({ page }) => {

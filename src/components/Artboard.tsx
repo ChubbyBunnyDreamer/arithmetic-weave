@@ -578,8 +578,7 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
         rasterZoomRef.current = zoom;
         const source = vectorSvg.current;
         if (source) {
-          const width = source.clientWidth || source.viewBox.baseVal.width;
-          const height = source.clientHeight || source.viewBox.baseVal.height;
+          const [width, height] = size;
           source.setAttribute('viewBox', `${width / 2 - width / (2 * zoom)} ${height / 2 - height / (2 * zoom)} ${width / zoom} ${height / zoom}`);
         }
         if (rotating) setCameraRevision(revision => revision + 1);
@@ -593,7 +592,7 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
         if (label) label.textContent = `${Math.round(current.zoom * 100)}%`;
       }
     });
-  }, [beginInteraction, rotating]);
+  }, [beginInteraction, rotating, size]);
   useEffect(() => () => {
     cancelAnimationFrame(viewFrame.current);
     clearTimeout(zoomIdle.current);
