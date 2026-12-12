@@ -33,21 +33,19 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
 }) {
   const host = useRef<HTMLDivElement>(null), renderer = useRef<Renderer | null>(null);
   const [size, setSize] = useState<[number, number]>([600, 600]);
-  const [rasterZoom, setRasterZoom] = useState(1);
-  const rasterZoomRef = useRef(rasterZoom);
-  const snapshotZoom = useRef(rasterZoom);
+  const rasterZoomRef = useRef(1);
+  const snapshotZoom = useRef(1);
   const snapshotCapturing = useRef(false);
   const snapshotRetry = useRef(false);
-  const [deepZoom, setDeepZoom] = useState(false);
+  const snapshotVisibleRef = useRef(false);
+  const [cameraRevision, setCameraRevision] = useState(0);
   const reportedZoom = useRef(1);
-  const deepZoomRef = useRef(false);
   const zoomValue = useRef<HTMLButtonElement>(null);
   const vectorSvg = useRef<SVGSVGElement>(null);
   const snapshotCanvas = useRef<HTMLCanvasElement>(null);
   const interactionRef = useRef(false);
   const snapshotReady = useRef(false);
   const snapshotVersion = useRef(0);
-  const [showSnapshot, setShowSnapshot] = useState(false);
   const pendingView = useRef(initialView);
   const viewFrame = useRef(0), zoomIdle = useRef(0);
   const [rendering, setRendering] = useState(true);
@@ -70,7 +68,6 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
   const drag = useRef<{ id: number; view: View; start: Point } | null>(null);
   const callbacks = useRef({ onError, onFrame, onAutomatonFrame, onNotices });
   callbacks.current = { onError, onFrame, onAutomatonFrame, onNotices };
-  rasterZoomRef.current = rasterZoom;
 
   useEffect(() => {
     const observer = new ResizeObserver(([entry]) => {
@@ -142,6 +139,11 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
     const transform = `translate3d(${camera.x - source.x * ratio}px, ${camera.y - source.y * ratio}px, 0px) scale(${ratio})`;
     if (target.style.transform !== transform) target.style.transform = transform;
   }, []);
+  const setSnapshotVisible = useCallback((visible: boolean) => {
+    snapshotVisibleRef.current = visible;
+    if (snapshotCanvas.current) snapshotCanvas.current.hidden = !visible;
+    if (vectorSvg.current) vectorSvg.current.style.display = visible ? 'none' : 'block';
+  }, []);
   const captureSnapshot = useCallback(async function captureSnapshot() {
     if (snapshotCapturing.current) {
       snapshotRetry.current = true;
@@ -172,7 +174,7 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
       snapshotReady.current = true;
       snapshotZoom.current = rasterZoomRef.current;
       target.dataset.snapshotReady = 'true';
-      if (interactionRef.current) setShowSnapshot(true);
+      if (interactionRef.current) setSnapshotVisible(true);
     } catch {
       // The vector remains authoritative if the browser cannot snapshot it.
     } finally {
@@ -183,14 +185,14 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
         void captureSnapshot();
       }
     }
-  }, []);
+  }, [setSnapshotVisible]);
   const beginInteraction = useCallback(() => {
     if (interactionRef.current) return;
     interactionRef.current = true;
     // Animated surfaces already have their own camera path. The snapshot is
     // only for the settled, static vector preview.
     if (playing || showFrame || showGpu) return;
-    if (snapshotReady.current) setShowSnapshot(true);
+    if (snapshotReady.current) setSnapshotVisible(true);
     else void captureSnapshot();
   }, [captureSnapshot, playing, showFrame, showGpu]);
   // Rasterize the settled vector once while the user is idle. Pan and zoom can
@@ -200,10 +202,22 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
     snapshotVersion.current++;
     snapshotReady.current = false;
     if (snapshotCanvas.current) snapshotCanvas.current.dataset.snapshotReady = 'false';
-    setShowSnapshot(false);
+    setSnapshotVisible(false);
     const timer = window.setTimeout(() => void captureSnapshot(), 100);
     return () => clearTimeout(timer);
-  }, [scene, playing, showFrame, showGpu, size, captureSnapshot]);
+  }, [scene, playing, showFrame, showGpu, size, captureSnapshot, setSnapshotVisible]);
+  useLayoutEffect(() => {
+    if (snapshotCanvas.current) snapshotCanvas.current.hidden = true;
+  }, []);
+  useEffect(() => {
+    if (playing) setSnapshotVisible(false);
+  }, [playing, setSnapshotVisible]);
+  useEffect(() => {
+    if (!showFrame && !showGpu) return;
+    snapshotVisibleRef.current = false;
+    if (snapshotCanvas.current) snapshotCanvas.current.hidden = true;
+    if (vectorSvg.current) vectorSvg.current.style.display = 'none';
+  }, [showFrame, showGpu]);
   const applyCamera = useCallback((view: View) => {
     const [width, height] = size;
     const viewport: Camera = {
@@ -211,7 +225,7 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
       x: frameX * view.zoom + (1 - view.zoom) * width / 2 + view.x,
       y: frameY * view.zoom + (1 - view.zoom) * height / 2 + view.y,
     };
-    const ratio = view.zoom / (showSnapshot ? snapshotZoom.current : rasterZoom);
+    const ratio = view.zoom / (snapshotVisibleRef.current ? snapshotZoom.current : rasterZoomRef.current);
     if (artwork.current) artwork.current.style.transform =
       `translate3d(${view.x + (1 - ratio) * width / 2}px, ${view.y + (1 - ratio) * height / 2}px, 0) scale(${ratio})`;
     guide.current?.setAttribute('transform', `translate(${viewport.x} ${viewport.y}) scale(${viewport.scale})`);
@@ -221,7 +235,7 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
     }
     positionCanvas();
     requestCameraFrame.current?.();
-  }, [size, artWidth, artHeight, fit, frameX, frameY, rasterZoom, gpu, positionCanvas, playing, showGpu, showSnapshot]);
+  }, [size, artWidth, artHeight, fit, frameX, frameY, gpu, positionCanvas, playing, showGpu]);
   const updateCamera = useRef(applyCamera);
   useLayoutEffect(() => {
     updateCamera.current = applyCamera;
@@ -318,7 +332,7 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
   const rotating = playing && speed !== 0 && !changesWithTime;
   // At deep zoom, even rotating prebuilt SVG paths can trigger expensive
   // rasterization. The worker reuses the same paths and clips to the viewport.
-  const rasterPlayback = !gpu && playing && (changesWithTime || (rotating && deepZoom && participates.length > 0));
+  const rasterPlayback = !gpu && playing && (changesWithTime || (rotating && activeCamera.current.zoom >= 2 && participates.length > 0));
   const animatedPlayback = rasterPlayback || (gpu !== null && playing && (gpuGeometryAnimation || gpuStaticTransform));
   const gpuPlayback = playing && gpu !== null;
   // Keep the artifact density identical in preview, editing, and GPU playback.
@@ -542,7 +556,7 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
       else callback = requestAnimationFrame(run);
     }
     return stop;
-  }, [recipe, frameRecipe, poseTime, sceneQuality, rotating, rasterPlayback, animatedPlayback, gpuPlayback, containsAutomaton, discretePlayback, artWidth, artHeight, background, clock, speed, presentedTime, readDiscreteClock, positionCanvas, gpu, editing]);
+  }, [cameraRevision, recipe, frameRecipe, poseTime, sceneQuality, rotating, rasterPlayback, animatedPlayback, gpuPlayback, containsAutomaton, discretePlayback, artWidth, artHeight, background, clock, speed, presentedTime, readDiscreteClock, positionCanvas, gpu, editing]);
 
   const moveView = useCallback((next: View) => {
     const previous = pendingView.current;
@@ -560,27 +574,26 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
       zoomIdle.current = window.setTimeout(() => {
         zoomIdle.current = 0;
         interactionRef.current = false;
-        const zoom = pendingView.current.zoom, deep = zoom >= 2;
-        deepZoomRef.current = deep;
-        setDeepZoom(deep);
-        setRasterZoom(zoom);
+        const zoom = pendingView.current.zoom;
+        rasterZoomRef.current = zoom;
+        const source = vectorSvg.current;
+        if (source) {
+          const width = source.clientWidth || source.viewBox.baseVal.width;
+          const height = source.clientHeight || source.viewBox.baseVal.height;
+          source.setAttribute('viewBox', `${width / 2 - width / (2 * zoom)} ${height / 2 - height / (2 * zoom)} ${width / zoom} ${height / zoom}`);
+        }
+        if (rotating) setCameraRevision(revision => revision + 1);
         // Keep the composited snapshot visible. The vector's new viewBox is
         // updated while display:none, so settling zoom cannot block the gesture.
       }, zoomSettleDelay);
       updateCamera.current(current);
       if (current.zoom !== reportedZoom.current) {
         reportedZoom.current = current.zoom;
-        const label = zoomValue.current, deep = current.zoom >= 2;
+        const label = zoomValue.current;
         if (label) label.textContent = `${Math.round(current.zoom * 100)}%`;
-        // Zoom changes must not re-render React for every wheel event. The label
-        // is a text node, while the expensive SVG viewBox is settled once later.
-        if (deepZoomRef.current !== deep) {
-          deepZoomRef.current = deep;
-          setDeepZoom(deep);
-        }
       }
     });
-  }, [beginInteraction]);
+  }, [beginInteraction, rotating]);
   useEffect(() => () => {
     cancelAnimationFrame(viewFrame.current);
     clearTimeout(zoomIdle.current);
@@ -663,8 +676,8 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
       }} onLostPointerCapture={e => { if (drag.current?.id === e.pointerId) drag.current = null; }}>
       {(rasterPlayback || showFrame) && <canvas ref={canvas} className="artwork-playback" aria-hidden="true" hidden={!showFrame} />}
       <div ref={artwork} className="artwork-surface" style={{ width, height }}>
-        <canvas ref={snapshotCanvas} className="artwork-snapshot" aria-hidden="true" hidden={!showSnapshot || showFrame || showGpu} />
-        <svg ref={vectorSvg} className="artwork" xmlns="http://www.w3.org/2000/svg" viewBox={`${width / 2 - width / (2 * rasterZoom)} ${height / 2 - height / (2 * rasterZoom)} ${width / rasterZoom} ${height / rasterZoom}`} role="img" aria-label={`${project.name}, a generative arithmetic composition`} style={{ width, height, display: showSnapshot || showFrame || showGpu ? 'none' : 'block' }}>
+        <canvas ref={snapshotCanvas} className="artwork-snapshot" aria-hidden="true" />
+        <svg ref={vectorSvg} className="artwork" xmlns="http://www.w3.org/2000/svg" viewBox={`${width / 2 - width / (2 * rasterZoomRef.current)} ${height / 2 - height / (2 * rasterZoomRef.current)} ${width / rasterZoomRef.current} ${height / rasterZoomRef.current}`} role="img" aria-label={`${project.name}, a generative arithmetic composition`} style={{ width, height }}>
           <g transform={`translate(${frameX} ${frameY}) scale(${fit})`}>
             <g>
               <rect width={artWidth} height={artHeight} fill={project.background} />
