@@ -24,7 +24,7 @@ try {
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     const paths = await page.locator('.artwork path').count();
     assert.ok(paths > 5, 'Production artwork should contain real SVG paths.');
-    assert.equal(await page.locator('canvas').count(), 0);
+    assert.equal(await page.locator('canvas:not([hidden])').count(), 0);
     assert.ok(requests.some(url => /render\.worker-.*\.js/.test(url)), 'The built worker must load from the repository subdirectory.');
     assert.ok(requests.some(url => /\.woff2/.test(url)), 'Bundled fonts must load from the repository subdirectory.');
     assert.deepEqual(errors, []);

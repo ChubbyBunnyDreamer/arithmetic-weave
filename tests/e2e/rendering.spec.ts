@@ -162,7 +162,7 @@ test('pans at 400 percent without changing settled SVG geometry or its viewBox',
   await expect.poll(async () => (await frame.boundingBox())!.x - before).toBeCloseTo(65);
   await expect(svg).toHaveAttribute('viewBox', viewBox!);
   await expect(path).toHaveAttribute('d', original!);
-  await expect(host.locator('image, canvas')).toHaveCount(0);
+  await expect(host.locator('image, canvas:not([hidden])')).toHaveCount(0);
 });
 
 test('uses the full workspace and shows artwork outside the export guide', async ({ page }) => {
@@ -171,11 +171,11 @@ test('uses the full workspace and shows artwork outside the export guide', async
   await page.getByLabel('Open project file').setInputFiles({ name: 'unclipped.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(p)) });
   const svg = page.locator('.artwork');
   await expect.poll(() => svg.evaluate(el => {
-    const host = el.parentElement!.getBoundingClientRect(), viewport = el.getBoundingClientRect();
+    const host = el.closest('.artboard-host')!.getBoundingClientRect(), viewport = el.getBoundingClientRect();
     return Math.abs(host.width - viewport.width) < 1 && Math.abs(host.height - viewport.height) < 1;
   })).toBe(true);
   await expect.poll(() => svg.evaluate(el => {
-    const host = el.getBoundingClientRect(), frame = el.parentElement!.querySelector('.export-frame-guide')!.getBoundingClientRect();
+    const host = el.closest('.artboard-host')!.getBoundingClientRect(), frame = el.closest('.artboard-host')!.querySelector('.export-frame-guide')!.getBoundingClientRect();
     const center = frame.y + frame.height / 2;
     for (let x = frame.right + 3; x < host.right - 3; x += 4) for (let y = center - 40; y <= center + 40; y += 4) {
       const hit = document.elementFromPoint(x, y);
@@ -244,6 +244,68 @@ test('coalesces full-detail preview renders during a slider drag', async ({ page
   await expect(page.locator('.artwork path')).toHaveCount(18);
 });
 
+test('keeps throttled panning and zooming on the composited snapshot', async ({ page, isMobile }) => {
+  test.skip(isMobile, 'The desktop project exercises wheel zoom and pointer panning.');
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 });
+  await page.goto('/');
+  await page.locator('.artwork path').first().waitFor();
+  await page.locator('.render-status').waitFor({ state: 'hidden' });
+  const snapshot = page.locator('.artwork-snapshot');
+  await expect(snapshot).toHaveAttribute('data-snapshot-ready', 'true');
+  await expect(snapshot).toBeHidden();
+
+  const measureInteraction = () => page.evaluate(() => new Promise<void>(resolve => {
+    const canvas = document.querySelector('.artwork-snapshot') as HTMLCanvasElement;
+    if (!canvas) throw new Error('The interaction snapshot is missing.');
+    const start = () => {
+      const frames: number[] = [];
+      const began = performance.now();
+      const tick = () => {
+        frames.push(performance.now() - began);
+        if (performance.now() - began < 1000) requestAnimationFrame(tick);
+        else {
+          (window as typeof window & { __interactionFrames?: number[] }).__interactionFrames = frames;
+          resolve();
+        }
+      };
+      requestAnimationFrame(tick);
+    };
+    if (!canvas.hidden) start();
+    else new MutationObserver((_, observer) => {
+      if (!canvas.hidden) { observer.disconnect(); start(); }
+    }).observe(canvas, { attributes: true, attributeFilter: ['hidden'] });
+  }));
+  const frameCount = () => page.evaluate(() => (window as typeof window & { __interactionFrames?: number[] }).__interactionFrames?.length ?? 0);
+
+  const host = page.locator('.artboard-host'), box = (await host.boundingBox())!;
+  const x = box.x + box.width / 2, y = box.y + box.height / 2;
+  const zoomMeasure = measureInteraction();
+  await page.mouse.move(x, y);
+  for (let step = 0; step < 40; step++) {
+    await page.mouse.wheel(0, step % 8 < 4 ? -80 : 80);
+    await page.waitForTimeout(16);
+  }
+  await zoomMeasure;
+  expect(await frameCount()).toBeGreaterThan(40);
+
+  await expect(snapshot).toBeHidden();
+  await expect(snapshot).toHaveAttribute('data-snapshot-ready', 'true');
+  const panMeasure = measureInteraction();
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  for (let step = 1; step <= 40; step++) {
+    const angle = step * 0.12;
+    await page.mouse.move(x + Math.sin(angle) * 220, y + Math.cos(angle) * 110, { steps: 1 });
+    await page.waitForTimeout(16);
+  }
+  await page.mouse.up();
+  await panMeasure;
+  expect(await frameCount()).toBeGreaterThan(40);
+  await expect(snapshot).toBeHidden();
+  await expect(page.locator('.artwork path')).toHaveCount(18);
+});
+
 test('renders without worker support and keeps one slider gesture as one undo step', async ({ page }) => {
   // Failure of Worker construction exercises the documented main-thread path.
   await page.addInitScript(() => Object.defineProperty(window, 'Worker', { value: class { constructor() { throw new Error('Worker unavailable'); } } }));
@@ -251,7 +313,7 @@ test('renders without worker support and keeps one slider gesture as one undo st
   await expect(page.getByText('Weaving your composition…')).toBeHidden();
   await expect(page.locator('.artwork path').first()).toBeAttached();
   await expect(page.locator('.artwork')).toHaveJSProperty('tagName', 'svg');
-  await expect(page.locator('canvas')).toHaveCount(0);
+  await expect(page.locator('canvas:not([hidden])')).toHaveCount(0);
   const open = page.getByRole('button', { name: 'Open controls', exact: true });
   if (await open.isVisible()) await open.click();
   const slider = page.getByRole('slider', { name: 'Opacity', exact: true });

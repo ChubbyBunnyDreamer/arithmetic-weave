@@ -33,8 +33,17 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
 }) {
   const host = useRef<HTMLDivElement>(null), renderer = useRef<Renderer | null>(null);
   const [size, setSize] = useState<[number, number]>([600, 600]);
-  const [zoomLevel, setZoomLevel] = useState(1), [rasterZoom, setRasterZoom] = useState(1);
+  const [rasterZoom, setRasterZoom] = useState(1);
+  const [deepZoom, setDeepZoom] = useState(false);
   const reportedZoom = useRef(1);
+  const deepZoomRef = useRef(false);
+  const zoomValue = useRef<HTMLButtonElement>(null);
+  const vectorSvg = useRef<SVGSVGElement>(null);
+  const snapshotCanvas = useRef<HTMLCanvasElement>(null);
+  const interactionRef = useRef(false);
+  const snapshotReady = useRef(false);
+  const snapshotVersion = useRef(0);
+  const [showSnapshot, setShowSnapshot] = useState(false);
   const pendingView = useRef(initialView);
   const viewFrame = useRef(0), zoomIdle = useRef(0);
   const [rendering, setRendering] = useState(true);
@@ -43,7 +52,7 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
   const [showGpu, setShowGpu] = useState(false);
   const disableGpu = useRef(() => {});
   const gpuPose = useRef<{ recipe: Project; time: number; quality: number; cropped: boolean; empty: boolean; notices: Record<string, string> } | null>(null);
-  const artwork = useRef<SVGSVGElement>(null);
+  const artwork = useRef<HTMLDivElement>(null);
   const guide = useRef<SVGGElement>(null);
   const paintedCamera = useRef<Camera | null>(null);
   const requestCameraFrame = useRef<(() => void) | null>(null);
@@ -128,6 +137,57 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
     const transform = `translate3d(${camera.x - source.x * ratio}px, ${camera.y - source.y * ratio}px, 0px) scale(${ratio})`;
     if (target.style.transform !== transform) target.style.transform = transform;
   }, []);
+  const captureSnapshot = useCallback(async () => {
+    const source = vectorSvg.current, target = snapshotCanvas.current;
+    if (!source || !target) return;
+    const version = snapshotVersion.current;
+    const width = source.clientWidth || source.viewBox.baseVal.width;
+    const height = source.clientHeight || source.viewBox.baseVal.height;
+    if (!width || !height) return;
+    const density = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+    const bitmapWidth = Math.round(width * density), bitmapHeight = Math.round(height * density);
+    if (target.width !== bitmapWidth) target.width = bitmapWidth;
+    if (target.height !== bitmapHeight) target.height = bitmapHeight;
+    const context = target.getContext('2d');
+    if (!context) return;
+    const serialized = new XMLSerializer().serializeToString(source);
+    const url = URL.createObjectURL(new Blob([serialized], { type: 'image/svg+xml' }));
+    try {
+      const image = new Image();
+      image.src = url;
+      await image.decode();
+      context.clearRect(0, 0, target.width, target.height);
+      context.drawImage(image, 0, 0, target.width, target.height);
+      if (version !== snapshotVersion.current) return;
+      snapshotReady.current = true;
+      target.dataset.snapshotReady = 'true';
+      if (interactionRef.current) setShowSnapshot(true);
+    } catch {
+      // The vector remains authoritative if the browser cannot snapshot it.
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }, []);
+  const beginInteraction = useCallback(() => {
+    if (interactionRef.current) return;
+    interactionRef.current = true;
+    // Animated surfaces already have their own camera path. The snapshot is
+    // only for the settled, static vector preview.
+    if (playing || showFrame || showGpu) return;
+    if (snapshotReady.current) setShowSnapshot(true);
+    else void captureSnapshot();
+  }, [captureSnapshot, playing, showFrame, showGpu]);
+  // Rasterize the settled vector once while the user is idle. Pan and zoom can
+  // then move a composited canvas instead of re-rendering complex SVG paths.
+  useEffect(() => {
+    if (playing || showFrame || showGpu || !scene) return;
+    snapshotVersion.current++;
+    snapshotReady.current = false;
+    if (snapshotCanvas.current) snapshotCanvas.current.dataset.snapshotReady = 'false';
+    setShowSnapshot(false);
+    const timer = window.setTimeout(() => void captureSnapshot(), 100);
+    return () => clearTimeout(timer);
+  }, [scene, playing, showFrame, showGpu, rasterZoom, size, captureSnapshot]);
   const applyCamera = useCallback((view: View) => {
     const [width, height] = size;
     const viewport: Camera = {
@@ -242,7 +302,7 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
   const rotating = playing && speed !== 0 && !changesWithTime;
   // At deep zoom, even rotating prebuilt SVG paths can trigger expensive
   // rasterization. The worker reuses the same paths and clips to the viewport.
-  const rasterPlayback = !gpu && playing && (changesWithTime || (rotating && zoomLevel >= 2 && participates.length > 0));
+  const rasterPlayback = !gpu && playing && (changesWithTime || (rotating && deepZoom && participates.length > 0));
   const animatedPlayback = rasterPlayback || (gpu !== null && playing && (gpuGeometryAnimation || gpuStaticTransform));
   const gpuPlayback = playing && gpu !== null;
   // Keep the artifact density identical in preview, editing, and GPU playback.
@@ -472,31 +532,42 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
     const previous = pendingView.current;
     if (previous.zoom === next.zoom && previous.x === next.x && previous.y === next.y) return;
     pendingView.current = next;
-    if (previous.zoom !== next.zoom || zoomIdle.current) {
-      // Repaint the SVG once at the final scale. Until then, the compositor moves
-      // and scales the existing surface without rasterizing the paths per event.
-      clearTimeout(zoomIdle.current);
-      zoomIdle.current = window.setTimeout(() => {
-        zoomIdle.current = 0;
-        setRasterZoom(pendingView.current.zoom);
-      }, zoomSettleDelay);
-    }
+    // Wheel and trackpad events can arrive much faster than frames. Store the
+    // latest view here and do all timer, DOM, and state work once per frame.
     if (!viewFrame.current) viewFrame.current = requestAnimationFrame(() => {
       viewFrame.current = 0;
       const current = pendingView.current;
-      // Move the existing surfaces directly. Only the zoom label and playback
-      // mode need a React update when the scale changes.
+      beginInteraction();
+      clearTimeout(zoomIdle.current);
+      // Repaint the SVG once at the final scale. Until then, move a raster
+      // snapshot on the compositor instead of re-rendering vector paths.
+      zoomIdle.current = window.setTimeout(() => {
+        zoomIdle.current = 0;
+        interactionRef.current = false;
+        const zoom = pendingView.current.zoom, deep = zoom >= 2;
+        deepZoomRef.current = deep;
+        setDeepZoom(deep);
+        setRasterZoom(zoom);
+        setShowSnapshot(false);
+      }, zoomSettleDelay);
       updateCamera.current(current);
       if (current.zoom !== reportedZoom.current) {
         reportedZoom.current = current.zoom;
-        setZoomLevel(current.zoom);
+        const label = zoomValue.current, deep = current.zoom >= 2;
+        if (label) label.textContent = `${Math.round(current.zoom * 100)}%`;
+        // Zoom changes must not re-render React for every wheel event. The label
+        // is a text node, while the expensive SVG viewBox is settled once later.
+        if (deepZoomRef.current !== deep) {
+          deepZoomRef.current = deep;
+          setDeepZoom(deep);
+        }
       }
     });
-  }, []);
+  }, [beginInteraction]);
   useEffect(() => () => {
     cancelAnimationFrame(viewFrame.current);
     clearTimeout(zoomIdle.current);
-  }, []);
+  }, [beginInteraction]);
   const zoom = useCallback((factor: number) => {
     const current = pendingView.current;
     moveView({ ...current, zoom: clampZoom(current.zoom * factor) });
@@ -574,14 +645,17 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
         moveView({ ...active.view, x: active.view.x + e.clientX - active.start.x, y: active.view.y + e.clientY - active.start.y });
       }} onLostPointerCapture={e => { if (drag.current?.id === e.pointerId) drag.current = null; }}>
       {(rasterPlayback || showFrame) && <canvas ref={canvas} className="artwork-playback" aria-hidden="true" hidden={!showFrame} />}
-      <svg ref={artwork} className="artwork" xmlns="http://www.w3.org/2000/svg" viewBox={`${width / 2 - width / (2 * rasterZoom)} ${height / 2 - height / (2 * rasterZoom)} ${width / rasterZoom} ${height / rasterZoom}`} role="img" aria-label={`${project.name}, a generative arithmetic composition`} style={{ width, height }}>
-        <g transform={`translate(${frameX} ${frameY}) scale(${fit})`}>
-          <g visibility={showFrame || showGpu ? 'hidden' : undefined}>
-            <rect width={artWidth} height={artHeight} fill={project.background} />
-            <g ref={rotationGroup}><VectorArtwork scene={scene} width={artWidth} height={artHeight} /></g>
+      <div ref={artwork} className="artwork-surface" style={{ width, height }}>
+        <canvas ref={snapshotCanvas} className="artwork-snapshot" aria-hidden="true" hidden={!showSnapshot || showFrame || showGpu} />
+        <svg ref={vectorSvg} className="artwork" xmlns="http://www.w3.org/2000/svg" viewBox={`${width / 2 - width / (2 * rasterZoom)} ${height / 2 - height / (2 * rasterZoom)} ${width / rasterZoom} ${height / rasterZoom}`} role="img" aria-label={`${project.name}, a generative arithmetic composition`} style={{ width, height, display: showSnapshot || showFrame || showGpu ? 'none' : 'block' }}>
+          <g transform={`translate(${frameX} ${frameY}) scale(${fit})`}>
+            <g>
+              <rect width={artWidth} height={artHeight} fill={project.background} />
+              <g ref={rotationGroup}><VectorArtwork scene={scene} width={artWidth} height={artHeight} /></g>
+            </g>
           </g>
-        </g>
-      </svg>
+        </svg>
+      </div>
       <svg className="artboard-guide" aria-hidden="true" viewBox={`0 0 ${width} ${height}`} style={{ width, height }}>
         <g ref={guide}>
           <rect className="export-frame-guide" x={0} y={0} width={artWidth} height={artHeight} fill="none" stroke="#b9cba3" strokeOpacity={0.24} strokeWidth={1} strokeDasharray="5 5" vectorEffect="non-scaling-stroke" pointerEvents="none" />
@@ -592,6 +666,6 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
         ? 'No marks at this generation. Try another generation or lower the cutout threshold.'
         : 'Add an enabled source to start weaving.'}</span>}
     </div>
-    <div className="canvas-tools"><IconButton label="Zoom out" onClick={() => zoom(1 / 1.2)}><Minus size={15} /></IconButton><button className="zoom-value" onClick={reset} title="Reset view">{Math.round(zoomLevel * 100)}%</button><IconButton label="Zoom in" onClick={() => zoom(1.2)}><Plus size={15} /></IconButton><span className="tool-divider" /><IconButton label="Fit artwork" onClick={reset}><Focus size={17} /></IconButton><IconButton label="Toggle fullscreen" onClick={() => { if (document.fullscreenElement) void document.exitFullscreen().catch(() => onError('Fullscreen is unavailable.')); else void host.current?.parentElement?.requestFullscreen?.().catch(() => onError('Fullscreen is unavailable in this browser.')); }}><Expand size={16} /></IconButton></div>
+    <div className="canvas-tools"><IconButton label="Zoom out" onClick={() => zoom(1 / 1.2)}><Minus size={15} /></IconButton><button ref={zoomValue} className="zoom-value" onClick={reset} title="Reset view">{Math.round(reportedZoom.current * 100)}%</button><IconButton label="Zoom in" onClick={() => zoom(1.2)}><Plus size={15} /></IconButton><span className="tool-divider" /><IconButton label="Fit artwork" onClick={reset}><Focus size={17} /></IconButton><IconButton label="Toggle fullscreen" onClick={() => { if (document.fullscreenElement) void document.exitFullscreen().catch(() => onError('Fullscreen is unavailable.')); else void host.current?.parentElement?.requestFullscreen?.().catch(() => onError('Fullscreen is unavailable in this browser.')); }}><Expand size={16} /></IconButton></div>
   </div>;
 }
