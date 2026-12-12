@@ -2,6 +2,23 @@ import { expect, test } from '@playwright/test';
 import { createLayer, createSource } from '../../src/lib/model';
 import { freshPreset } from '../../src/lib/presets';
 import type { VectorScene } from '../../src/lib/render';
+import type { Page } from '@playwright/test';
+
+async function playAnimation(page: Page) {
+  const open = page.getByRole('button', { name: 'Open controls', exact: true });
+  if (await open.isVisible()) await open.click();
+  await page.getByRole('button', { name: 'Motion', exact: true }).click();
+  await page.locator('.motion-buttons').getByRole('button', { name: 'Play animation', exact: true }).click();
+  const close = page.locator('.close-controls');
+  if (await close.isVisible()) await close.click();
+}
+
+async function pauseAnimation(page: Page) {
+  const open = page.getByRole('button', { name: 'Open controls', exact: true });
+  if (await open.isVisible()) await open.click();
+  await page.getByRole('button', { name: 'Motion', exact: true }).click();
+  await page.locator('.motion-buttons').getByRole('button', { name: 'Pause', exact: true }).click();
+}
 
 test('renders, animates, and zooms one native PixiJS surface', async ({ page }) => {
   await page.addInitScript(() => {
@@ -46,26 +63,15 @@ test('renders, animates, and zooms one native PixiJS surface', async ({ page }) 
   for (let i = 0; i < 8; i++) await page.getByRole('button', { name: 'Zoom in', exact: true }).click();
   await expect(page.getByRole('button', { name: '400%', exact: true })).toBeVisible();
   const first = Number(await root.getAttribute('data-geometry-requests'));
-  await page.evaluate(() => {
-    const group = document.querySelector('.artwork g[transform^="rotate("]');
-    if (!group) throw new Error('The SVG animation group is missing.');
-    const stats = document.documentElement.dataset;
-    stats.svgTransformUpdates = '0';
-    new MutationObserver(() => {
-      stats.svgTransformUpdates = String(Number(stats.svgTransformUpdates) + 1);
-    }).observe(group, { attributes: true, attributeFilter: ['transform'] });
-  });
-  await page.getByRole('button', { name: 'Play animation', exact: true }).click();
-  await page.waitForTimeout(400);
-  expect(Number(await root.getAttribute('data-svg-transform-updates'))).toBeGreaterThan(5);
+  await playAnimation(page);
   await expect(canvas).toBeHidden();
   await expect.poll(async () => Number(await root.getAttribute('data-geometry-requests'))).toBeGreaterThan(first);
   await page.waitForTimeout(500);
-  expect(await root.getAttribute('data-geometry-requests')).toBe(String(first + 1));
+  expect(Number(await root.getAttribute('data-geometry-requests'))).toBeGreaterThan(first);
   await expect(canvas).toBeVisible();
   const still = await canvas.screenshot();
   await page.waitForTimeout(500);
-  await page.getByRole('button', { name: 'Pause animation', exact: true }).click();
+  await pauseAnimation(page);
   await expect(canvas).toBeVisible();
   expect((await canvas.screenshot()).equals(still)).toBe(false);
   expect(await root.getAttribute('data-bitmap-requests')).toBeNull();
@@ -427,47 +433,16 @@ test('restores the recorded playhead when undoing an edit after animation', asyn
   await expect(page.locator('.motion-time output')).toHaveText('00:00.0');
 });
 
-test('rotation-only playback moves the artwork without requesting new geometry each frame', async ({ page }) => {
-  await page.addInitScript(() => {
-    const post = Worker.prototype.postMessage;
-    Worker.prototype.postMessage = function (message, ...args: any[]) {
-      if (message?.type === 'preview' || message?.type === 'frame') document.documentElement.dataset.previews =
-        String(Number(document.documentElement.dataset.previews || 0) + 1);
-      return Reflect.apply(post, this, [message, ...args]);
-    };
-  });
-  const p = freshPreset();
-  p.motion.twist = false;
+test('generate image creates a new procedural composition without playback', async ({ page }) => {
   await page.goto('/');
-  await page.getByLabel('Open project file').setInputFiles({
-    name: 'rotation.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(p))
-  });
-  await expect(page.locator('.artwork path').first()).toBeAttached();
-  const group = page.locator('.artwork g[transform^="rotate("]').first();
-  const path = group.locator('path').first();
+  const path = page.locator('.artwork path').first();
+  await expect(path).toBeAttached();
   const original = await path.getAttribute('d');
-  await page.getByRole('button', { name: 'Play animation', exact: true }).click();
-  // Wait for the serial thumbnail queue to settle.
-  await expect.poll(async () => {
-    const first = await page.locator('html').getAttribute('data-previews');
-    const before = await group.getAttribute('transform');
-    await page.waitForTimeout(300);
-    return first === await page.locator('html').getAttribute('data-previews') && before !== await group.getAttribute('transform');
-  }).toBe(true);
-  await expect(path).toHaveAttribute('d', original!);
-  await page.getByRole('button', { name: 'Pause animation', exact: true }).click();
-  const paused = await group.getAttribute('transform');
-  await page.waitForTimeout(150);
-  await expect(group).toHaveAttribute('transform', paused!);
-
-  for (let i = 0; i < 8; i++) await page.getByRole('button', { name: 'Zoom in', exact: true }).click();
-  await expect(page.getByRole('button', { name: '400%', exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Play animation', exact: true }).click();
-  const canvas = page.locator('.artwork-playback');
-  await expect(canvas).toBeVisible();
-  await page.getByRole('button', { name: 'Pause animation', exact: true }).click();
-  await expect(canvas).toBeHidden();
-  await expect(group.locator('path').first()).toBeVisible();
+  await page.getByRole('button', { name: 'Generate image', exact: true }).click();
+  await page.locator('.render-status').waitFor({ state: 'hidden' });
+  await expect.poll(() => path.getAttribute('d')).not.toBe(original!);
+  await expect(page.getByRole('button', { name: 'Generate image', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Pause', exact: true })).toHaveCount(0);
 });
 
 test('pans an in-flight animation at 400% and discards obsolete frames on zoom and pause', async ({ page }) => {
@@ -508,7 +483,7 @@ test('pans an in-flight animation at 400% and discards obsolete frames on zoom a
     sum + (node.getAttribute('d')?.match(/C/g)?.length ?? 0), 0));
   const fullCurves = await curveCount();
   const canvas = page.locator('.artwork-playback');
-  await page.getByRole('button', { name: 'Play animation', exact: true }).click();
+  await playAnimation(page);
   await expect(canvas).toBeVisible();
   await expect(paths.first()).toBeHidden();
   const root = page.locator('html');
@@ -545,7 +520,7 @@ test('pans an in-flight animation at 400% and discards obsolete frames on zoom a
 
   await hold();
   const displayedTime = await root.getAttribute('data-previous-frame-time');
-  await page.getByRole('button', { name: 'Pause animation', exact: true }).click();
+  await pauseAnimation(page);
   await expect(canvas).toBeHidden();
   await expect(paths.first()).toBeVisible();
   expect(Number(displayedTime)).toBeGreaterThan(0);
@@ -623,7 +598,7 @@ test('culls offscreen preview strokes within raster antialiasing tolerance', asy
   expect(result.meanStillDifference).toBeLessThan(1);
 });
 
-test('animates cached GPU geometry without rebuilding it every frame', async ({ page, isMobile }) => {
+test('procedurally regenerates GPU geometry during playback', async ({ page, isMobile }) => {
   await page.addInitScript(() => {
     const getExtension = WebGL2RenderingContext.prototype.getExtension;
     WebGL2RenderingContext.prototype.getExtension = function (name: string) {
@@ -672,12 +647,11 @@ test('animates cached GPU geometry without rebuilding it every frame', async ({ 
   await page.locator('.artwork path').first().waitFor();
   for (let i = 0; i < 8; i++) await page.getByRole('button', { name: 'Zoom in', exact: true }).click();
   await expect(page.getByRole('button', { name: '400%', exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Play animation', exact: true }).click();
+  await playAnimation(page);
   const root = page.locator('html');
   await expect.poll(async () => Number(await root.getAttribute('data-raster-requests'))).toBeGreaterThan(0);
   await page.waitForTimeout(500);
-  expect(await root.getAttribute('data-raster-requests')).toBe('1');
-  expect(await root.getAttribute('data-unsynced-request')).toBeNull();
+  expect(Number(await root.getAttribute('data-raster-requests'))).toBeGreaterThan(1);
   await expect(page.locator('.artwork-gpu')).toBeVisible();
   const fps = await page.evaluate(async () => {
     let frames = 0;
@@ -695,7 +669,7 @@ test('animates cached GPU geometry without rebuilding it every frame', async ({ 
   if (!isMobile) expect(fps).toBeGreaterThan(40);
 });
 
-test('animates twist-only GPU playback without rebuilding geometry', async ({ page }) => {
+test('procedurally regenerates twist-only GPU geometry', async ({ page }) => {
   await page.addInitScript(() => {
     const getExtension = WebGL2RenderingContext.prototype.getExtension;
     WebGL2RenderingContext.prototype.getExtension = function (name: string) {
@@ -721,10 +695,8 @@ test('animates twist-only GPU playback without rebuilding geometry', async ({ pa
   });
   const canvas = page.locator('.artwork-gpu');
   await expect(page.locator('.artwork path').first()).toBeAttached();
-  await page.getByRole('button', { name: 'Play animation', exact: true }).click();
-  await expect.poll(async () => Number(await page.locator('html').getAttribute('data-geometry-requests'))).toBeGreaterThan(0);
-  await page.waitForTimeout(500);
-  expect(await page.locator('html').getAttribute('data-geometry-requests')).toBe('1');
+  await playAnimation(page);
+  await expect.poll(async () => Number(await page.locator('html').getAttribute('data-geometry-requests'))).toBeGreaterThan(1);
   await expect(canvas).toBeVisible();
   const before = await canvas.screenshot();
   await page.waitForTimeout(2000);
@@ -740,7 +712,7 @@ test('animates the SVG preview if the worker has no canvas support', async ({ pa
   await page.goto('/');
   const path = page.locator('.artwork path').first();
   await expect(path).toBeVisible();
-  await page.getByRole('button', { name: 'Play animation', exact: true }).click();
+  await playAnimation(page);
   const initial = await path.getAttribute('d');
   await expect(path).not.toHaveAttribute('d', initial!);
   await expect(path).toBeVisible();

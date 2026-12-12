@@ -9,7 +9,7 @@ function layer(id: string, overrides: Partial<Layer> & { prime?: number; mode?: 
 }
 function palette(id: string) { const p = PALETTES.find(p => p.id === id)!; return { palette: id, colors: [...p.colors] }; }
 function project(name: string, seed: number, layers: Layer[], background = '#111b1b'): Project {
-  return { version: 2, name, seed, background, aspect: 'square', layers, motion: { rotate: true, twist: true, speed: 5, amplitude: 0.35, time: 0 } };
+  return { version: 2, name, seed, background, aspect: 'square', layers, motion: { rotate: false, twist: true, speed: 5, amplitude: 0.35, time: 0 } };
 }
 
 export const PRESETS = [

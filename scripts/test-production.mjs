@@ -43,7 +43,10 @@ try {
   });
   await gpuPage.goto('http://127.0.0.1:5190/arithmetic-weave/');
   await gpuPage.locator('.artwork-gpu').waitFor({ state: 'attached' });
-  await gpuPage.getByRole('button', { name: 'Play animation', exact: true }).click();
+  const openControls = gpuPage.getByRole('button', { name: 'Open controls', exact: true });
+  if (await openControls.isVisible()) await openControls.click();
+  await gpuPage.getByRole('button', { name: 'Motion', exact: true }).click();
+  await gpuPage.locator('.motion-buttons').getByRole('button', { name: 'Play animation', exact: true }).click();
   await gpuPage.locator('.artwork-gpu').waitFor({ state: 'visible' });
   assert.deepEqual(gpuErrors, []);
   console.log('Production PixiJS worker verified under the GitHub Pages subdirectory.');

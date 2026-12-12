@@ -10,6 +10,11 @@ async function controls(page: Page, open = true) {
   if (await button.isVisible()) await button.click();
 }
 async function bytes(download: Download) { const stream = await download.createReadStream(), chunks: Buffer[] = []; for await (const c of stream!) chunks.push(Buffer.from(c)); return Buffer.concat(chunks); }
+async function playAnimation(page: Page) {
+  await controls(page);
+  await page.getByRole('button', { name: 'Motion', exact: true }).click();
+  await page.locator('.motion-buttons').getByRole('button', { name: 'Play animation', exact: true }).click();
+}
 
 test('jumps between prime pages, browses from a minimum, and handles the end of the range', async ({ page }) => {
   await start(page); await controls(page);
@@ -194,7 +199,7 @@ test('a rule changes the pattern over time even when global motion is disabled',
   await expect(page.getByLabel('Project name')).toHaveValue('Living interference');
   const path = page.locator('.artwork [data-layer="interference-a"] path').first();
   await expect(path).toBeAttached(); const before = await path.getAttribute('d');
-  await page.getByRole('button', { name: 'Play animation', exact: true }).click();
+  await playAnimation(page);
   const canvas = page.locator('.artwork-playback');
   await expect(canvas).toBeVisible();
   const sample = () => canvas.evaluate(frame => {
@@ -206,7 +211,8 @@ test('a rule changes the pattern over time even when global motion is disabled',
   });
   const firstFrame = await sample();
   await expect.poll(sample).not.toBe(firstFrame);
-  await page.getByRole('button', { name: 'Pause animation', exact: true }).click();
+  await page.locator('.motion-buttons').getByRole('button', { name: 'Pause', exact: true }).click();
+  await controls(page, false);
   await expect(path).toBeVisible();
   await expect.poll(() => path.getAttribute('d')).not.toBe(before);
   const paused = await path.getAttribute('d');
@@ -258,13 +264,12 @@ test('edits an automaton, holds the final generation, and restarts or reseeds th
   await page.getByRole('button', { name: 'Motion', exact: true }).click();
   await expect(generation).toHaveValue('0');
 
-  await page.getByRole('checkbox', { name: /^Rotation/ }).check();
+  await expect(page.getByRole('checkbox', { name: /^Rotation/ })).toHaveCount(0);
   await generationEntry.fill('62');
   await generationEntry.press('Enter');
   await motion.getByRole('button', { name: 'Play animation', exact: true }).click();
   await expect(generation).toHaveValue('63');
-  await expect(motion.getByRole('button', { name: 'Pause', exact: true })).toBeVisible();
-  await motion.getByRole('button', { name: 'Pause', exact: true }).click();
+  await expect(motion.getByRole('button', { name: 'Play animation', exact: true })).toBeVisible();
   await expect(generation).toHaveValue('63');
 
   await page.getByRole('button', { name: 'Design', exact: true }).click();

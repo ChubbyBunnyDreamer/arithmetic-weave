@@ -245,7 +245,8 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
   const continuousMotion = participates.length > 0 && (twist || participates.some(layer => hasRelationAnimation(layer.relations)));
   const changesWithTime = continuousMotion || containsAutomaton;
   const relationAnimation = participates.some(layer => hasRelationAnimation(layer.relations));
-  const gpuStaticTransform = gpu !== null && playing && (speed !== 0 || twist)
+  // Twist is part of procedural geometry, not a cached-sprite transform.
+  const gpuStaticTransform = gpu !== null && playing && speed !== 0
     && !relationAnimation && !containsAutomaton;
   const discretePlayback = containsAutomaton && !continuousMotion && speed === 0;
   const discreteStart = useRef<{ time: number; now: number } | null>(null);
@@ -324,19 +325,23 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
   const frameRecipe = useMemo((): Project => ({
     ...recipe, motion: { ...recipe.motion, rotate: speed !== 0, speed: speed || twistSpeed },
   }), [recipe, speed, twistSpeed]);
-  // Rasterize the settled vector once while the user is idle. Pan and zoom can
-  // then move a composited canvas instead of re-rendering complex SVG paths.
-  // Recipe is included so selecting another preset immediately invalidates the
-  // previous preset's snapshot instead of briefly reusing it during rendering.
+  // A recipe change immediately invalidates the old preset's snapshot. Capture
+  // is deferred until editing finishes so slider gestures cannot schedule a
+  // snapshot for every intermediate project value.
   useEffect(() => {
-    if (playing || showFrame || showGpu || !scene) return;
+    if (playing || showFrame || showGpu) return;
     snapshotVersion.current++;
     snapshotReady.current = false;
     if (snapshotCanvas.current) snapshotCanvas.current.dataset.snapshotReady = 'false';
     setSnapshotVisible(false);
+  }, [recipe, playing, showFrame, showGpu, setSnapshotVisible]);
+  // Rasterize the settled vector once while the user is idle. Pan and zoom can
+  // then move a composited canvas instead of re-rendering complex SVG paths.
+  useEffect(() => {
+    if (playing || showFrame || showGpu || editing || !scene) return;
     const timer = window.setTimeout(() => void captureSnapshot(), 100);
     return () => clearTimeout(timer);
-  }, [recipe, scene, playing, showFrame, showGpu, size, captureSnapshot, setSnapshotVisible]);
+  }, [recipe, scene, playing, showFrame, showGpu, editing, size, captureSnapshot]);
   const rotating = playing && speed !== 0 && !changesWithTime;
   // At deep zoom, even rotating prebuilt SVG paths can trigger expensive
   // rasterization. The worker reuses the same paths and clips to the viewport.

@@ -114,25 +114,37 @@ export default function App() {
     patchMotion({ time });
   };
   const changeSeed = (seed: number) => {
+    setPlaying(false);
+    presentedTime.current = null;
     if (seed === project.seed) return;
     const resetGeneration = project.layers.some(l => hasAutomaton(l.relations));
     if (resetGeneration) resetPlayhead(0);
-    edit(p => ({ ...p, seed, motion: resetGeneration ? { ...p.motion, time: 0 } : p.motion }));
+    edit(p => ({ ...p, seed, motion: { ...p.motion, rotate: false, ...(resetGeneration ? { time: 0 } : {}) }}));
   };
+  const generateImage = () => changeSeed(nextSeed());
   const pause = () => seek(captureTime(project.motion.time));
   const onAutomatonFrame = (time: number, finished: boolean) => {
     setPresentedGeneration(automatonGeneration(time));
     if (playing && finished) seek(time);
   };
   const togglePlayback = () => {
-    if (playing) pause();
-    else if (!hasVisibleAutomaton && !project.motion.rotate && !project.motion.twist && !project.layers.some(l => hasRelationAnimation(l.relations))) {
-      notify('Enable an animation on a relation or in the Motion panel first.');
-    } else {
-      presentedTime.current = null;
-      setPresentedGeneration(automatonGeneration(project.motion.time));
-      setPlaying(true);
+    if (playing) { pause(); return; }
+    // “Bring it to life” means procedural generation, not a spinning canvas.
+    // Legacy projects may contain rotation; starting playback always disables it.
+    // If no procedural source is configured, enable a gentle breathing twist.
+    const needsProceduralMotion = !hasVisibleAutomaton && !project.motion.twist &&
+      !project.layers.some(l => hasRelationAnimation(l.relations));
+    if (project.motion.rotate || needsProceduralMotion) {
+      edit(current => ({ ...current, motion: {
+        ...current.motion,
+        rotate: false,
+        twist: true,
+        amplitude: Math.max(current.motion.amplitude, 0.35),
+      }}));
     }
+    presentedTime.current = null;
+    setPresentedGeneration(automatonGeneration(project.motion.time));
+    setPlaying(true);
   };
 
   useEffect(() => {
@@ -214,7 +226,7 @@ export default function App() {
           <div className="stage-format"><span>{project.aspect === 'square' ? '1:1' : project.aspect === 'portrait' ? '3:4' : '4:3'}</span><Square size={12} /></div>
           <Artboard key={ready ? 'ready' : 'restoring'} editing={editing} onNotices={updateNotices} project={project} playing={playing} clock={clock} presentedTime={presentedTime} onError={notify} onFrame={updatePlayhead} onAutomatonFrame={onAutomatonFrame} />
           <div className="stage-footnote"><span className="formula-label">{visiblePrimes.length ? visiblePrimes.map(p => `p ${p}`).join(' / ') : project.layers.some(l => l.visible) ? 'Procedural field' : 'All layers hidden'}</span><span>{project.layers.filter(l => l.visible).length} {project.layers.filter(l => l.visible).length === 1 ? 'layer' : 'layers'} · seed {project.seed}</span></div>
-          <button className={`play-button ${playing ? 'playing' : ''}`} onClick={togglePlayback} aria-label={playing ? 'Pause animation' : 'Play animation'} title={playing ? 'Pause animation' : 'Play animation'}>{playing ? <Pause size={16} fill="currentColor" /> : <Play size={16} fill="currentColor" />}<span>{playing ? 'Pause' : 'Bring it to life'}</span></button>
+          <button className="play-button" onClick={generateImage} aria-label="Generate image" title="Generate a new procedural image"><Sparkles size={16} /><span>Generate image</span></button>
         </div>
 
         <div className="preset-tray"><div className="tray-heading"><span className="eyebrow">A PLACE TO BEGIN</span><div className="tray-actions"><button onClick={() => setModal('help')}>Tutorial <CircleHelp size={13} /></button><button onClick={() => setModal('gallery')}>Explore presets <Plus size={12} /></button></div></div><div className="preset-strip">{PRESETS.map((p, index) => <button key={p.id} className={`preset-card ${activePreset === p.id ? 'selected' : ''}`} onClick={() => load(freshPreset(index))} aria-label={`Load ${p.project.name} preset`}><div className="preset-image"><PresetThumbnail project={p.project} paused={playing || editing || !ready} />{activePreset === p.id && <span className="preset-selected"><Check size={10} /></span>}</div><span>{p.project.name}</span><small>{p.category}</small></button>)}</div></div>
@@ -272,7 +284,7 @@ export default function App() {
               }} onCommit={raw => changeSeed(Number(raw))} /></label>
               <button className="button full secondary" onClick={savePreset}><Plus size={15} /> Save to preset library</button>
             </Section>
-          </> : <div className="motion-panel"><div className="motion-intro"><span className="motion-symbol"><Waves size={30} /></span><p className="eyebrow">PATTERNS IN MOTION</p><h2>Let the weave breathe.</h2><p>Turn a still composition into a slow, living study of shape and symmetry.</p></div><Toggle label="Rotation" hint="A continuous turn around the center" checked={project.motion.rotate} onChange={rotate => patchMotion({ rotate })} /><Toggle label="Breathing twist" hint="A gentle, periodic deformation" checked={project.motion.twist} onChange={twist => patchMotion({ twist })} /><Range label="Motion speed" value={project.motion.speed} min={1} max={30} step={1} begin={begin} end={end} onChange={speed => patchMotion({ speed })} /><Range label="Breath amplitude" value={project.motion.amplitude} min={0} max={2} step={0.05} begin={begin} end={end} onChange={amplitude => patchMotion({ amplitude })} /><div className="motion-time"><span>PLAYHEAD</span><output ref={playhead}>{formatPlayhead(elapsed.current)}</output></div>
+          </> : <div className="motion-panel"><div className="motion-intro"><span className="motion-symbol"><Waves size={30} /></span><p className="eyebrow">PATTERNS IN MOTION</p><h2>Let the weave breathe.</h2><p>Turn a still composition into a slow, living study of shape and symmetry.</p></div><Toggle label="Procedural breathing" hint="Regenerates the geometry without rotating the canvas" checked={project.motion.twist} onChange={twist => patchMotion({ twist, rotate: false })} /><Range label="Motion speed" value={project.motion.speed} min={1} max={30} step={1} begin={begin} end={end} onChange={speed => patchMotion({ speed })} /><Range label="Breath amplitude" value={project.motion.amplitude} min={0} max={2} step={0.05} begin={begin} end={end} onChange={amplitude => patchMotion({ amplitude })} /><div className="motion-time"><span>PLAYHEAD</span><output ref={playhead}>{formatPlayhead(elapsed.current)}</output></div>
           {hasVisibleAutomaton && <div onFocusCapture={() => { if (playing) pause(); }}>
             <Range label="Generation" value={playing ? presentedGeneration : automatonGeneration(project.motion.time)}
               min={0} max={LAST_AUTOMATON_GENERATION} step={1} begin={begin} end={end}
