@@ -34,6 +34,10 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
   const host = useRef<HTMLDivElement>(null), renderer = useRef<Renderer | null>(null);
   const [size, setSize] = useState<[number, number]>([600, 600]);
   const [rasterZoom, setRasterZoom] = useState(1);
+  const rasterZoomRef = useRef(rasterZoom);
+  const snapshotZoom = useRef(rasterZoom);
+  const snapshotCapturing = useRef(false);
+  const snapshotRetry = useRef(false);
   const [deepZoom, setDeepZoom] = useState(false);
   const reportedZoom = useRef(1);
   const deepZoomRef = useRef(false);
@@ -66,6 +70,7 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
   const drag = useRef<{ id: number; view: View; start: Point } | null>(null);
   const callbacks = useRef({ onError, onFrame, onAutomatonFrame, onNotices });
   callbacks.current = { onError, onFrame, onAutomatonFrame, onNotices };
+  rasterZoomRef.current = rasterZoom;
 
   useEffect(() => {
     const observer = new ResizeObserver(([entry]) => {
@@ -137,9 +142,14 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
     const transform = `translate3d(${camera.x - source.x * ratio}px, ${camera.y - source.y * ratio}px, 0px) scale(${ratio})`;
     if (target.style.transform !== transform) target.style.transform = transform;
   }, []);
-  const captureSnapshot = useCallback(async () => {
+  const captureSnapshot = useCallback(async function captureSnapshot() {
+    if (snapshotCapturing.current) {
+      snapshotRetry.current = true;
+      return;
+    }
     const source = vectorSvg.current, target = snapshotCanvas.current;
     if (!source || !target) return;
+    snapshotCapturing.current = true;
     const version = snapshotVersion.current;
     const width = source.clientWidth || source.viewBox.baseVal.width;
     const height = source.clientHeight || source.viewBox.baseVal.height;
@@ -160,12 +170,18 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
       context.drawImage(image, 0, 0, target.width, target.height);
       if (version !== snapshotVersion.current) return;
       snapshotReady.current = true;
+      snapshotZoom.current = rasterZoomRef.current;
       target.dataset.snapshotReady = 'true';
       if (interactionRef.current) setShowSnapshot(true);
     } catch {
       // The vector remains authoritative if the browser cannot snapshot it.
     } finally {
       URL.revokeObjectURL(url);
+      snapshotCapturing.current = false;
+      if (snapshotRetry.current) {
+        snapshotRetry.current = false;
+        void captureSnapshot();
+      }
     }
   }, []);
   const beginInteraction = useCallback(() => {
@@ -187,7 +203,7 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
     setShowSnapshot(false);
     const timer = window.setTimeout(() => void captureSnapshot(), 100);
     return () => clearTimeout(timer);
-  }, [scene, playing, showFrame, showGpu, rasterZoom, size, captureSnapshot]);
+  }, [scene, playing, showFrame, showGpu, size, captureSnapshot]);
   const applyCamera = useCallback((view: View) => {
     const [width, height] = size;
     const viewport: Camera = {
@@ -195,7 +211,7 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
       x: frameX * view.zoom + (1 - view.zoom) * width / 2 + view.x,
       y: frameY * view.zoom + (1 - view.zoom) * height / 2 + view.y,
     };
-    const ratio = view.zoom / rasterZoom;
+    const ratio = view.zoom / (showSnapshot ? snapshotZoom.current : rasterZoom);
     if (artwork.current) artwork.current.style.transform =
       `translate3d(${view.x + (1 - ratio) * width / 2}px, ${view.y + (1 - ratio) * height / 2}px, 0) scale(${ratio})`;
     guide.current?.setAttribute('transform', `translate(${viewport.x} ${viewport.y}) scale(${viewport.scale})`);
@@ -205,7 +221,7 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
     }
     positionCanvas();
     requestCameraFrame.current?.();
-  }, [size, artWidth, artHeight, fit, frameX, frameY, rasterZoom, gpu, positionCanvas, playing, showGpu]);
+  }, [size, artWidth, artHeight, fit, frameX, frameY, rasterZoom, gpu, positionCanvas, playing, showGpu, showSnapshot]);
   const updateCamera = useRef(applyCamera);
   useLayoutEffect(() => {
     updateCamera.current = applyCamera;
@@ -548,7 +564,8 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
         deepZoomRef.current = deep;
         setDeepZoom(deep);
         setRasterZoom(zoom);
-        setShowSnapshot(false);
+        // Keep the composited snapshot visible. The vector's new viewBox is
+        // updated while display:none, so settling zoom cannot block the gesture.
       }, zoomSettleDelay);
       updateCamera.current(current);
       if (current.zoom !== reportedZoom.current) {

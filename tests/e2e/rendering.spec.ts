@@ -150,7 +150,7 @@ test('pans at 400 percent without changing settled SVG geometry or its viewBox',
   for (let i = 0; i < 8; i++) await page.getByRole('button', { name: 'Zoom in', exact: true }).click();
   await expect(page.getByRole('button', { name: '400%', exact: true })).toBeVisible();
   const svg = page.locator('.artwork'), host = page.locator('.artboard-host');
-  await expect.poll(() => svg.evaluate(el => el.clientWidth / (el as SVGSVGElement).viewBox.baseVal.width)).toBeCloseTo(4);
+  await expect.poll(() => svg.evaluate(el => (el as SVGSVGElement).viewBox.baseVal.width / el.closest('.artboard-host')!.clientWidth)).toBeCloseTo(0.25);
   const viewBox = await svg.getAttribute('viewBox');
   const frame = page.locator('.export-frame-guide');
   const before = (await frame.boundingBox())!.x;
@@ -162,7 +162,7 @@ test('pans at 400 percent without changing settled SVG geometry or its viewBox',
   await expect.poll(async () => (await frame.boundingBox())!.x - before).toBeCloseTo(65);
   await expect(svg).toHaveAttribute('viewBox', viewBox!);
   await expect(path).toHaveAttribute('d', original!);
-  await expect(host.locator('image, canvas:not([hidden])')).toHaveCount(0);
+  await expect(host.locator('.artwork-snapshot')).toBeVisible();
 });
 
 test('uses the full workspace and shows artwork outside the export guide', async ({ page }) => {
@@ -289,7 +289,9 @@ test('keeps throttled panning and zooming on the composited snapshot', async ({ 
   await zoomMeasure;
   expect(await frameCount()).toBeGreaterThan(40);
 
-  await expect(snapshot).toBeHidden();
+  // The snapshot remains composited after zoom settles. The vector's new
+  // viewBox is updated while it is display:none, avoiding a synchronous repaint.
+  await expect(snapshot).toBeVisible();
   await expect(snapshot).toHaveAttribute('data-snapshot-ready', 'true');
   const panMeasure = measureInteraction();
   await page.mouse.move(x, y);
@@ -302,8 +304,71 @@ test('keeps throttled panning and zooming on the composited snapshot', async ({ 
   await page.mouse.up();
   await panMeasure;
   expect(await frameCount()).toBeGreaterThan(40);
-  await expect(snapshot).toBeHidden();
+  await expect(snapshot).toBeVisible();
   await expect(page.locator('.artwork path')).toHaveCount(18);
+});
+
+test('keeps Orchid nocturne zoom gestures smooth without recapturing the snapshot', async ({ page, isMobile }) => {
+  test.skip(isMobile, 'The desktop project exercises wheel zoom.');
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 });
+  await page.goto('/');
+  await page.getByRole('button', { name: /Explore presets/ }).click();
+  await page.getByRole('dialog').getByRole('button', { name: /Orchid nocturne/ }).click();
+  await expect(page.getByLabel('Project name')).toHaveValue('Orchid nocturne');
+  await page.locator('.render-status').waitFor({ state: 'hidden' });
+  const snapshot = page.locator('.artwork-snapshot');
+  await expect(snapshot).toHaveAttribute('data-snapshot-ready', 'true');
+  await page.evaluate(() => {
+    const stats = window as typeof window & { __snapshotSerializations?: number };
+    stats.__snapshotSerializations = 0;
+    const serialize = XMLSerializer.prototype.serializeToString;
+    XMLSerializer.prototype.serializeToString = function (...args: Parameters<typeof serialize>) {
+      stats.__snapshotSerializations!++;
+      return Reflect.apply(serialize, this, args);
+    };
+  });
+
+  const measure = page.evaluate(() => new Promise<void>(resolve => {
+    const canvas = document.querySelector('.artwork-snapshot') as HTMLCanvasElement;
+    const start = () => {
+      const stats = window as typeof window & { __orchidFrames?: number[] };
+      stats.__orchidFrames = [];
+      const began = performance.now();
+      const tick = () => {
+        stats.__orchidFrames!.push(performance.now() - began);
+        if (performance.now() - began < 3000) requestAnimationFrame(tick);
+        else resolve();
+      };
+      requestAnimationFrame(tick);
+    };
+    if (!canvas.hidden) start();
+    else new MutationObserver((_, observer) => {
+      if (!canvas.hidden) { observer.disconnect(); start(); }
+    }).observe(canvas, { attributes: true, attributeFilter: ['hidden'] });
+  }));
+  const host = page.locator('.artboard-host'), box = (await host.boundingBox())!;
+  const x = box.x + box.width / 2, y = box.y + box.height / 2;
+  await page.mouse.move(x, y);
+  for (let cycle = 0; cycle < 2; cycle++) {
+    for (let step = 0; step < 10; step++) {
+      await page.mouse.wheel(0, -90);
+      await page.waitForTimeout(35);
+    }
+    await page.waitForTimeout(850);
+    for (let step = 0; step < 10; step++) {
+      await page.mouse.wheel(0, 90);
+      await page.waitForTimeout(35);
+    }
+    await page.waitForTimeout(850);
+  }
+  await measure;
+  const frames = await page.evaluate(() => (window as typeof window & { __orchidFrames?: number[] }).__orchidFrames?.length ?? 0);
+  const serializations = await page.evaluate(() => (window as typeof window & { __snapshotSerializations?: number }).__snapshotSerializations ?? 0);
+  expect(frames).toBeGreaterThan(120);
+  expect(serializations).toBe(0);
+  await expect(snapshot).toBeVisible();
+  await expect(page.locator('.artwork path')).toHaveCount(21);
 });
 
 test('renders without worker support and keeps one slider gesture as one undo step', async ({ page }) => {
