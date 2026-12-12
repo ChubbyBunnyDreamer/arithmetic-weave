@@ -445,7 +445,7 @@ test('generate image creates a new procedural composition without playback', asy
   await expect(page.getByRole('button', { name: 'Pause', exact: true })).toHaveCount(0);
 });
 
-test('generate image slowly draws the full-detail composition from scratch', async ({ page }) => {
+test('generate image draws the full-detail composition progressively', async ({ page }) => {
   await page.goto('/');
   const paths = page.locator('.artwork path');
   await expect(paths.first()).toBeAttached();
@@ -455,12 +455,37 @@ test('generate image slowly draws the full-detail composition from scratch', asy
   await expect(paths.first()).toHaveClass(/creation-path/);
   await expect(paths.last()).toHaveClass(/creation-path/);
   await expect(page.locator('.artwork-snapshot')).toBeHidden();
-  await page.waitForTimeout(350);
+  const delays = await paths.evaluateAll(nodes => nodes.map(node => parseFloat(getComputedStyle(node).animationDelay)));
+  expect(delays.at(-1)!).toBeGreaterThan(delays.at(0)!);
+  await page.waitForTimeout(100);
   const offsets = await paths.evaluateAll(nodes => nodes.map(node => parseFloat(getComputedStyle(node).strokeDashoffset)));
   expect(offsets.at(0)!).toBeLessThan(1);
-  expect(offsets.at(-1)!).toBe(1);
   // The reveal is presentational only: no artifact is dropped or simplified.
   expect(offsets).toHaveLength(detailCount);
+});
+
+test('generate image uses a smooth GPU creation reveal without dropping detail', async ({ page }) => {
+  await page.addInitScript(() => {
+    // Exercise the PixiJS path even on Chromium's software WebGL implementation.
+    const getExtension = WebGL2RenderingContext.prototype.getExtension;
+    WebGL2RenderingContext.prototype.getExtension = function (name: string) {
+      return name === 'WEBGL_debug_renderer_info' ? null : Reflect.apply(getExtension, this, [name]);
+    };
+  });
+  await page.goto('/');
+  const paths = page.locator('.artwork path'), vector = page.locator('.artwork');
+  await expect(paths.first()).toBeAttached();
+  const detailCount = await paths.count();
+  await page.getByRole('button', { name: 'Generate image', exact: true }).click();
+  const canvas = page.locator('.artwork-gpu');
+  await expect(canvas).toBeVisible();
+  await expect(vector).toBeHidden();
+  expect(await paths.count()).toBe(detailCount);
+  // The GPU reveal has the same 1.5-second lifetime as the vector fallback.
+  await page.waitForTimeout(1800);
+  await expect(canvas).toBeHidden();
+  await expect(vector).toBeVisible();
+  expect(await paths.count()).toBe(detailCount);
 });
 
 test('pans an in-flight animation at 400% and discards obsolete frames on zoom and pause', async ({ page }) => {

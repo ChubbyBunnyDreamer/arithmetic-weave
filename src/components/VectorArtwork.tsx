@@ -3,10 +3,10 @@ import type { CreationAnimation } from '../lib/model';
 import type { VectorScene } from '../lib/render';
 import { layerTransform } from '../lib/svg';
 
-const creationDrawSeconds = 0.75;
-const creationFillSeconds = 0.6;
-const creationStaggerSeconds = 0.28;
-const creationFillDelaySeconds = 0.45;
+const creationDrawSeconds = 0.18;
+const creationFillSeconds = 0.14;
+const creationStaggerSeconds = 0.05;
+const creationFillDelaySeconds = 0.08;
 
 export default memo(function VectorArtwork({ scene, width, height, background, creation }: {
   scene: VectorScene | null; width: number; height: number; background?: string; creation?: CreationAnimation | null;

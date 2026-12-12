@@ -9,6 +9,8 @@ export class PixiSurface {
   private nextId = 0;
   private disposed = false;
   private redraw = false;
+  private creationProgress?: number;
+  private creationPending = false;
   private rotation = 0;
   private twist = 0;
   private onPresented?: () => void;
@@ -45,15 +47,41 @@ export class PixiSurface {
     this.flushView();
   }
 
-  async draw(scene: GeometryScene, width: number, height: number, background: string, rotation: number) {
+  async draw(scene: GeometryScene, width: number, height: number, background: string, rotation: number, creation = false) {
     if (!this.camera) throw new Error('The WebGL viewport is unavailable.');
     this.rotation = rotation;
     this.twist = 0;
     this.onPresented = undefined;
     this.redraw = false;
-    await this.send({ type: 'draw', scene, width, height, background, rotation, twist: this.twist, camera: this.camera },
+    await this.send({ type: 'draw', scene, width, height, background, rotation, twist: this.twist, camera: this.camera, creation },
       scene.layers.flatMap(layer => layer.paths.map(path => path.commands.buffer)));
     this.flushView();
+  }
+
+  setCreationProgress(progress: number) {
+    if (this.disposed) return;
+    // Keep only the latest timestamp. If the worker is still presenting, skip
+    // obsolete frames instead of queueing the short creation animation.
+    this.creationProgress = progress;
+    this.flushCreationProgress();
+  }
+
+  finishCreation() {
+    if (this.disposed) return;
+    void this.send({ type: 'finishCreation' });
+  }
+
+  private flushCreationProgress() {
+    if (this.disposed || this.creationPending || this.creationProgress === undefined) return;
+    const progress = this.creationProgress;
+    this.creationPending = true;
+    void this.send({ type: 'creation', progress }).then(() => {
+      this.creationPending = false;
+      this.flushCreationProgress();
+    }, () => {
+      this.creationPending = false;
+      if (!this.disposed) this.onFailure();
+    });
   }
 
   private flushView() {

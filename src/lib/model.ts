@@ -32,6 +32,7 @@ export type ProjectV2 = {
 };
 export type Project = ProjectV2;
 export type Locks = { structure: boolean; geometry: boolean; colors: boolean };
+export const CREATION_ANIMATION_SECONDS = 1.5;
 export type CreationAnimation = { seed: number; token: number };
 
 export function createLayer(id: string = crypto.randomUUID()): Layer {

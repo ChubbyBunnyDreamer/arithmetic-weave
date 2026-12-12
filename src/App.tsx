@@ -10,7 +10,7 @@ import PresetThumbnail from './components/PresetThumbnail';
 import StudioTutorial from './components/StudioTutorial';
 import { DraftInput, IconButton, Modal, Range, Section, Select, Toggle } from './components/Controls';
 import { useProject } from './hooks/useProject';
-import { createLayer, dimensions, PALETTES, serializeProject, type CreationAnimation, type Layer, type Locks, type Project } from './lib/model';
+import { createLayer, dimensions, PALETTES, serializeProject, CREATION_ANIMATION_SECONDS, type CreationAnimation, type Layer, type Locks, type Project } from './lib/model';
 import { freshPreset, PRESETS, varyProject } from './lib/presets';
 import { Renderer } from './lib/worker-client';
 
@@ -28,7 +28,6 @@ function formatPlayhead(time: number) {
 }
 
 function nextSeed() { return crypto.getRandomValues(new Uint32Array(1))[0]; }
-const creationAnimationDuration = 8000;
 
 export default function App() {
   const { project, editing, getCurrent, edit, begin, end, goBack, goForward, canUndo, canRedo, saved, ready } = useProject();
@@ -60,7 +59,7 @@ export default function App() {
     if (creationReadyToken.current === current.token) return;
     creationReadyToken.current = current.token;
     clearTimeout(creationTimer.current);
-    creationTimer.current = window.setTimeout(() => setCreation(null), creationAnimationDuration);
+    creationTimer.current = window.setTimeout(() => setCreation(null), CREATION_ANIMATION_SECONDS * 1000);
   }, []);
   const undoProject = useCallback(() => { setPlaying(false); stopCreation(); const p = goBack(); resetDrafts(n => n + 1); clock.current = p.motion.time; updatePlayhead(p.motion.time); }, [goBack, updatePlayhead, stopCreation]);
   const redoProject = useCallback(() => { setPlaying(false); stopCreation(); const p = goForward(); resetDrafts(n => n + 1); clock.current = p.motion.time; updatePlayhead(p.motion.time); }, [goForward, updatePlayhead, stopCreation]);

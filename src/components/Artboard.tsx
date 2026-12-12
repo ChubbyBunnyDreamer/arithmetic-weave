@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
 import { Expand, Focus, Minus, Plus } from 'lucide-react';
-import type { CreationAnimation, Project } from '../lib/model';
+import { CREATION_ANIMATION_SECONDS, type CreationAnimation, type Project } from '../lib/model';
 import { AUTOMATON_GENERATIONS_PER_SECOND, automatonGeneration, hasAutomaton, hasRelationAnimation, LAST_AUTOMATON_GENERATION } from '../lib/relations';
 import { dimensions } from '../lib/model';
 import { Renderer } from '../lib/worker-client';
@@ -209,7 +209,7 @@ export default function Artboard({ project, creation, playing, editing, clock, p
     if (playing) setSnapshotVisible(false);
   }, [playing, setSnapshotVisible]);
   useEffect(() => {
-    if (!creation || scene?.seed !== creation.seed) return;
+    if (!creation || scene?.seed !== creation.seed || gpu) return;
     onCreationScene(creation);
   }, [creation, scene, onCreationScene]);
   useEffect(() => {
@@ -376,7 +376,10 @@ export default function Artboard({ project, creation, playing, editing, clock, p
     if (!gpuPlayback && !rasterPlayback && saved?.time === poseTime && saved.quality === sceneQuality) {
       setScene(saved.scene);
       setShowFrame(false);
+      setShowGpu(false);
       setRendering(false);
+      if (gpu) gpu.canvas.hidden = true;
+      if (vectorSvg.current) vectorSvg.current.style.display = 'block';
       callbacks.current.onNotices?.(saved.scene.notices);
       if (containsAutomaton) callbacks.current.onAutomatonFrame(poseTime, false);
       return;
@@ -586,7 +589,68 @@ export default function Artboard({ project, creation, playing, editing, clock, p
       else callback = requestAnimationFrame(run);
     }
     return stop;
-  }, [cameraRevision, recipe, frameRecipe, poseTime, sceneQuality, rotating, rasterPlayback, animatedPlayback, gpuPlayback, containsAutomaton, discretePlayback, artWidth, artHeight, background, clock, speed, presentedTime, readDiscreteClock, positionCanvas, gpu, editing]);
+  }, [cameraRevision, creation, recipe, frameRecipe, poseTime, sceneQuality, rotating, rasterPlayback, animatedPlayback, gpuPlayback, containsAutomaton, discretePlayback, artWidth, artHeight, background, clock, speed, presentedTime, readDiscreteClock, positionCanvas, gpu, editing]);
+
+  // Hardware path: bake one full-detail texture and one creation-order mask,
+  // then reveal with a single GPU shader. This avoids per-frame vector work.
+  useEffect(() => {
+    if (!creation || !gpu || !scene || scene.seed !== creation.seed) return;
+    const engine = renderer.current;
+    if (!engine) return;
+    let stopped = false, drawing = false, frame = 0;
+    const hideVector = () => {
+      snapshotVisibleRef.current = false;
+      if (snapshotCanvas.current) snapshotCanvas.current.hidden = true;
+      if (canvas.current) canvas.current.hidden = true;
+      if (vectorSvg.current) vectorSvg.current.style.display = 'none';
+      if (gpu) gpu.canvas.hidden = true;
+    };
+    const showVector = () => {
+      if (vectorSvg.current) vectorSvg.current.style.display = 'block';
+    };
+    const run = async () => {
+      if (drawing) return;
+      drawing = true;
+      try {
+        hideVector();
+        setRendering(true);
+        setProgress('Preparing the creation animation…');
+        const geometry = await engine.drawGeometry(recipe, 0, 1);
+        if (stopped) return;
+        if (!geometry) { showVector(); disableGpu.current(); return; }
+        gpu.setCamera(activeCamera.current.viewport);
+        await gpu.draw(geometry, artWidth, artHeight, background, 0, true);
+        if (stopped) return;
+        gpu.canvas.hidden = false;
+        setShowGpu(true);
+        setShowFrame(false);
+        setFrameEmpty(geometry.empty);
+        setRendering(false);
+        callbacks.current.onNotices?.(geometry.notices);
+        onCreationScene(creation);
+        const start = performance.now();
+        const tick = (now: number) => {
+          const progress = Math.max(0, Math.min(1, (now - start) / (CREATION_ANIMATION_SECONDS * 1000)));
+          gpu.setCreationProgress(progress);
+          if (progress >= 1) gpu.finishCreation();
+          else frame = requestAnimationFrame(tick);
+        };
+        frame = requestAnimationFrame(tick);
+      } catch {
+        if (!stopped) { showVector(); disableGpu.current(); }
+      } finally {
+        drawing = false;
+      }
+    };
+    void run();
+    return () => {
+      stopped = true;
+      cancelAnimationFrame(frame);
+      engine.cancel();
+      showVector();
+      if (gpu) gpu.canvas.hidden = true;
+    };
+  }, [creation, scene, gpu, recipe, artWidth, artHeight, background, onCreationScene]);
 
   const moveView = useCallback((next: View) => {
     const previous = pendingView.current;
