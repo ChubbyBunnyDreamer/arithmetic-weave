@@ -177,9 +177,10 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
       const time = playing ? clock.current : project.motion.time;
       const rotation = time * speed;
       const breath = playing && motion.twist ? Math.sin(time * motion.speed * 0.05) * motion.amplitude : 0;
-      if (gpu) {
+      if (gpuPlayback) {
         gpu.setPose(rotation, breath, present ? () => { if (active) presentedTime.current = time; } : undefined);
-      } else {
+      }
+      if (!gpuPlayback || !showGpu) {
         const cx = artWidth / 2, cy = artHeight / 2;
         rotationGroup.current?.setAttribute('transform',
           `rotate(${rotation} ${cx} ${cy}) translate(${cx} ${cy}) skewX(${breath}) skewY(${-breath}) translate(${-cx} ${-cy})`);
@@ -242,14 +243,16 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
   // rasterization. The worker reuses the same paths and clips to the viewport.
   const rasterPlayback = !gpu && playing && (changesWithTime || (rotating && zoomLevel >= 2 && participates.length > 0));
   const animatedPlayback = rasterPlayback || (gpu !== null && playing && (gpuGeometryAnimation || gpuStaticTransform));
-  const sceneQuality = editing && !playing ? participates.reduce((quality, layer) => Math.max(quality, layer.detail / 38), 1) : 1;
+  const gpuPlayback = playing && gpu !== null;
+  // Keep the artifact density identical in preview, editing, and GPU playback.
+  const sceneQuality = 1;
 
   useLayoutEffect(() => {
     const engine = renderer.current;
     if (!engine) return;
     let stopped = false;
     const saved = settled.current?.recipe === recipe ? settled.current : null;
-    if (!gpu && !rasterPlayback && saved?.time === poseTime && saved.quality === sceneQuality) {
+    if (!gpuPlayback && !rasterPlayback && saved?.time === poseTime && saved.quality === sceneQuality) {
       setScene(saved.scene);
       setShowFrame(false);
       setRendering(false);
@@ -304,7 +307,7 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
     const draw = async () => {
       if (stopped) return;
       try {
-        if (!gpu && !rasterPlayback) { await renderVector(poseTime); return; }
+        if (!gpuPlayback && !rasterPlayback) { await renderVector(poseTime); return; }
         if (animatedPlayback && document.hidden) return;
         const { viewport: requested, zoom } = activeCamera.current;
         const geometryTime = gpuStaticTransform ? 0 : !animatedPlayback ? poseTime
@@ -312,7 +315,7 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
         const rotation = gpuStaticTransform ? clock.current * speed
           : (animatedPlayback ? geometryTime : clock.current) * speed;
         if (discretePlayback && geometryTime === lastAutomatonFrame && (gpu || requested === lastDrawnCamera)) return;
-        if (gpu) {
+        if (gpuPlayback) {
           let pose = gpuPose.current;
           const cropped = animatedPlayback && !discretePlayback && zoom >= 2;
           if (pose?.recipe !== recipe || pose.time !== geometryTime || pose.quality !== sceneQuality || pose.cropped !== cropped) {
@@ -333,7 +336,7 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
           if (animatedPlayback) presentedTime.current = gpuStaticTransform ? clock.current : geometryTime;
           gpu.canvas.hidden = false;
           if (!finished) {
-            setShowGpu(true); setShowFrame(false); setScene(null); setRendering(false); finished = true;
+            setShowGpu(true); setShowFrame(false); setRendering(false); finished = true;
           }
           publish(pose, geometryTime);
           return;
@@ -455,7 +458,7 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
     if (animatedPlayback && discretePlayback) void run();
     else if (!animatedPlayback) callback = requestAnimationFrame(run);
     return stop;
-  }, [recipe, frameRecipe, poseTime, sceneQuality, rotating, rasterPlayback, animatedPlayback, containsAutomaton, discretePlayback, artWidth, artHeight, background, clock, speed, presentedTime, readDiscreteClock, positionCanvas, gpu]);
+  }, [recipe, frameRecipe, poseTime, sceneQuality, rotating, rasterPlayback, animatedPlayback, gpuPlayback, containsAutomaton, discretePlayback, artWidth, artHeight, background, clock, speed, presentedTime, readDiscreteClock, positionCanvas, gpu]);
 
   const moveView = useCallback((next: View) => {
     const previous = pendingView.current;

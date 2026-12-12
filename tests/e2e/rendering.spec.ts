@@ -20,6 +20,18 @@ test('renders, animates, and zooms one native PixiJS surface', async ({ page }) 
       return Reflect.apply(post, this, [message, ...args]);
     };
   });
+  await page.addInitScript(() => {
+    // Keep the GPU surface hidden long enough to prove the SVG does not freeze
+    // while the first PixiJS texture and WebGL presentation are warming up.
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (message: any, ...args: any[]) {
+      if (message?.type === 'draw') {
+        window.setTimeout(() => Reflect.apply(post, this, [message, ...args]), 800);
+        return;
+      }
+      return Reflect.apply(post, this, [message, ...args]);
+    };
+  });
   const project = freshPreset();
   project.name = 'GPU playback';
   project.layers = project.layers.map(layer => ({ ...layer, detail: 32 }));
@@ -30,15 +42,29 @@ test('renders, animates, and zooms one native PixiJS surface', async ({ page }) 
   await expect(page.getByLabel('Project name')).toHaveValue(project.name);
   const canvas = page.locator('.artwork-gpu');
   const root = page.locator('html');
-  await expect(canvas).toBeVisible();
+  await expect(page.locator('.artwork path').first()).toBeAttached();
   for (let i = 0; i < 8; i++) await page.getByRole('button', { name: 'Zoom in', exact: true }).click();
   await expect(page.getByRole('button', { name: '400%', exact: true })).toBeVisible();
-  const still = await canvas.screenshot();
   const first = Number(await root.getAttribute('data-geometry-requests'));
+  await page.evaluate(() => {
+    const group = document.querySelector('.artwork g[transform^="rotate("]');
+    if (!group) throw new Error('The SVG animation group is missing.');
+    const stats = document.documentElement.dataset;
+    stats.svgTransformUpdates = '0';
+    new MutationObserver(() => {
+      stats.svgTransformUpdates = String(Number(stats.svgTransformUpdates) + 1);
+    }).observe(group, { attributes: true, attributeFilter: ['transform'] });
+  });
   await page.getByRole('button', { name: 'Play animation', exact: true }).click();
+  await page.waitForTimeout(400);
+  expect(Number(await root.getAttribute('data-svg-transform-updates'))).toBeGreaterThan(5);
+  await expect(canvas).toBeHidden();
   await expect.poll(async () => Number(await root.getAttribute('data-geometry-requests'))).toBeGreaterThan(first);
   await page.waitForTimeout(500);
   expect(await root.getAttribute('data-geometry-requests')).toBe(String(first + 1));
+  await expect(canvas).toBeVisible();
+  const still = await canvas.screenshot();
+  await page.waitForTimeout(500);
   await page.getByRole('button', { name: 'Pause animation', exact: true }).click();
   await expect(canvas).toBeVisible();
   expect((await canvas.screenshot()).equals(still)).toBe(false);
@@ -462,9 +488,9 @@ test('animates cached GPU geometry without rebuilding it every frame', async ({ 
   await expect(page.getByRole('button', { name: '400%', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Play animation', exact: true }).click();
   const root = page.locator('html');
-  await expect.poll(async () => Number(await root.getAttribute('data-raster-requests'))).toBeGreaterThan(1);
+  await expect.poll(async () => Number(await root.getAttribute('data-raster-requests'))).toBeGreaterThan(0);
   await page.waitForTimeout(500);
-  expect(await root.getAttribute('data-raster-requests')).toBe('2');
+  expect(await root.getAttribute('data-raster-requests')).toBe('1');
   expect(await root.getAttribute('data-unsynced-request')).toBeNull();
   await expect(page.locator('.artwork-gpu')).toBeVisible();
   const fps = await page.evaluate(async () => {
@@ -508,13 +534,14 @@ test('animates twist-only GPU playback without rebuilding geometry', async ({ pa
     name: 'twist-only.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(project)),
   });
   const canvas = page.locator('.artwork-gpu');
-  await expect(canvas).toBeVisible();
+  await expect(page.locator('.artwork path').first()).toBeAttached();
   await page.getByRole('button', { name: 'Play animation', exact: true }).click();
   await expect.poll(async () => Number(await page.locator('html').getAttribute('data-geometry-requests'))).toBeGreaterThan(0);
   await page.waitForTimeout(500);
   expect(await page.locator('html').getAttribute('data-geometry-requests')).toBe('1');
+  await expect(canvas).toBeVisible();
   const before = await canvas.screenshot();
-  await page.waitForTimeout(1000);
+  await page.waitForTimeout(2000);
   const after = await canvas.screenshot();
   expect(before.equals(after)).toBe(false);
 });

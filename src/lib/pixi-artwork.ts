@@ -1,4 +1,4 @@
-import { Application, Container, DOMAdapter, Graphics, SmoothGraphics, WebWorkerAdapter } from 'pixi.js';
+import { Application, Container, DOMAdapter, Graphics, Rectangle, SmoothGraphics, Sprite, WebWorkerAdapter } from 'pixi.js';
 import 'pixi.js/advanced-blend-modes';
 import { PathCommand, type FrameViewport, type GeometryScene } from './render';
 
@@ -6,12 +6,12 @@ export class PixiArtwork {
   private readonly artwork = new Container();
   private readonly background = new Graphics();
   private readonly layers = new Container();
+  private readonly sprite = new Container();
   private hasScene = false;
 
   private constructor(private readonly app: Application) {
-    this.artwork.addChild(this.background, this.layers);
+    this.artwork.addChild(this.background, this.sprite);
     this.app.stage.addChild(this.artwork);
-    this.layers.cacheAsTexture(true);
   }
 
   static async create(canvas: OffscreenCanvas) {
@@ -31,13 +31,16 @@ export class PixiArtwork {
     }
     this.artwork.position.set(camera.x, camera.y);
     this.artwork.scale.set(camera.scale);
-    this.layers.angle = rotation;
-    this.layers.skew.set(twist, -twist);
-    if (render && this.hasScene) this.app.render();
+    this.sprite.angle = rotation;
+    this.sprite.skew.set(twist, -twist);
+    if (render && this.hasScene) {
+      this.app.render();
+    }
   }
 
   draw(scene: GeometryScene, width: number, height: number, background: string) {
     for (const layer of this.layers.removeChildren()) layer.destroy({ children: true, context: true });
+    for (const child of this.sprite.removeChildren()) child.destroy({ children: true, texture: true });
     this.background.clear().rect(0, 0, width, height).fill(background);
     this.layers.position.set(width / 2, height / 2);
     for (const layer of scene.layers) {
@@ -65,7 +68,16 @@ export class PixiArtwork {
       }
       this.layers.addChild(group);
     }
-    this.layers.updateCacheTexture();
+    const texture = this.app.renderer.textureGenerator.generateTexture({
+      target: this.layers,
+      frame: new Rectangle(-width / 2, -height / 2, width, height),
+      resolution: this.app.renderer.resolution,
+      antialias: true,
+    });
+    const artwork = new Sprite(texture);
+    artwork.anchor.set(0.5);
+    this.sprite.position.set(width / 2, height / 2);
+    this.sprite.addChild(artwork);
     this.app.render();
     this.hasScene = true;
   }
