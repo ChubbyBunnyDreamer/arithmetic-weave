@@ -153,8 +153,8 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
     if (!source || !target) return;
     snapshotCapturing.current = true;
     const version = snapshotVersion.current;
-    const width = source.clientWidth || source.viewBox.baseVal.width;
-    const height = source.clientHeight || source.viewBox.baseVal.height;
+    const width = source.parentElement?.clientWidth || source.viewBox.baseVal.width;
+    const height = source.parentElement?.clientHeight || source.viewBox.baseVal.height;
     if (!width || !height) return;
     const density = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
     const bitmapWidth = Math.round(width * density), bitmapHeight = Math.round(height * density);
@@ -162,7 +162,13 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
     if (target.height !== bitmapHeight) target.height = bitmapHeight;
     const context = target.getContext('2d');
     if (!context) return;
-    const serialized = new XMLSerializer().serializeToString(source);
+    // Snapshots are always captured at the base viewport. This lets one bitmap
+    // serve every zoom level; capturing the current zoomed viewBox would crop
+    // the artwork when the user later zooms out.
+    const baseSnapshot = source.cloneNode(true) as SVGSVGElement;
+    baseSnapshot.setAttribute('viewBox', `0 0 ${width} ${height}`);
+    baseSnapshot.style.display = 'block';
+    const serialized = new XMLSerializer().serializeToString(baseSnapshot);
     const url = URL.createObjectURL(new Blob([serialized], { type: 'image/svg+xml' }));
     try {
       const image = new Image();
@@ -172,7 +178,7 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
       context.drawImage(image, 0, 0, target.width, target.height);
       if (version !== snapshotVersion.current) return;
       snapshotReady.current = true;
-      snapshotZoom.current = rasterZoomRef.current;
+      snapshotZoom.current = 1;
       target.dataset.snapshotReady = 'true';
       if (interactionRef.current) setSnapshotVisible(true);
     } catch {
@@ -195,17 +201,6 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
     if (snapshotReady.current) setSnapshotVisible(true);
     else void captureSnapshot();
   }, [captureSnapshot, playing, showFrame, showGpu]);
-  // Rasterize the settled vector once while the user is idle. Pan and zoom can
-  // then move a composited canvas instead of re-rendering complex SVG paths.
-  useEffect(() => {
-    if (playing || showFrame || showGpu || !scene) return;
-    snapshotVersion.current++;
-    snapshotReady.current = false;
-    if (snapshotCanvas.current) snapshotCanvas.current.dataset.snapshotReady = 'false';
-    setSnapshotVisible(false);
-    const timer = window.setTimeout(() => void captureSnapshot(), 100);
-    return () => clearTimeout(timer);
-  }, [scene, playing, showFrame, showGpu, size, captureSnapshot, setSnapshotVisible]);
   useLayoutEffect(() => {
     if (snapshotCanvas.current) snapshotCanvas.current.hidden = true;
   }, []);
@@ -329,6 +324,19 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
   const frameRecipe = useMemo((): Project => ({
     ...recipe, motion: { ...recipe.motion, rotate: speed !== 0, speed: speed || twistSpeed },
   }), [recipe, speed, twistSpeed]);
+  // Rasterize the settled vector once while the user is idle. Pan and zoom can
+  // then move a composited canvas instead of re-rendering complex SVG paths.
+  // Recipe is included so selecting another preset immediately invalidates the
+  // previous preset's snapshot instead of briefly reusing it during rendering.
+  useEffect(() => {
+    if (playing || showFrame || showGpu || !scene) return;
+    snapshotVersion.current++;
+    snapshotReady.current = false;
+    if (snapshotCanvas.current) snapshotCanvas.current.dataset.snapshotReady = 'false';
+    setSnapshotVisible(false);
+    const timer = window.setTimeout(() => void captureSnapshot(), 100);
+    return () => clearTimeout(timer);
+  }, [recipe, scene, playing, showFrame, showGpu, size, captureSnapshot, setSnapshotVisible]);
   const rotating = playing && speed !== 0 && !changesWithTime;
   // At deep zoom, even rotating prebuilt SVG paths can trigger expensive
   // rasterization. The worker reuses the same paths and clips to the viewport.

@@ -313,11 +313,16 @@ test('keeps Orchid nocturne zoom gestures smooth without recapturing the snapsho
   const cdp = await page.context().newCDPSession(page);
   await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 });
   await page.goto('/');
+  // Zoom another preset first. Selecting Orchid while that zoomed snapshot is
+  // active must invalidate it rather than reuse stale preset pixels.
+  for (let step = 0; step < 8; step++) await page.getByRole('button', { name: 'Zoom in', exact: true }).click();
+  await expect(page.getByRole('button', { name: '400%', exact: true })).toBeVisible();
   await page.getByRole('button', { name: /Explore presets/ }).click();
   await page.getByRole('dialog').getByRole('button', { name: /Orchid nocturne/ }).click();
   await expect(page.getByLabel('Project name')).toHaveValue('Orchid nocturne');
-  await page.locator('.render-status').waitFor({ state: 'hidden' });
   const snapshot = page.locator('.artwork-snapshot');
+  await expect(snapshot).toBeHidden();
+  await page.locator('.render-status').waitFor({ state: 'hidden' });
   await expect(snapshot).toHaveAttribute('data-snapshot-ready', 'true');
   await page.evaluate(() => {
     const stats = window as typeof window & { __snapshotSerializations?: number };
@@ -351,12 +356,12 @@ test('keeps Orchid nocturne zoom gestures smooth without recapturing the snapsho
   const x = box.x + box.width / 2, y = box.y + box.height / 2;
   await page.mouse.move(x, y);
   for (let cycle = 0; cycle < 2; cycle++) {
-    for (let step = 0; step < 10; step++) {
+    for (let step = 0; step < 12; step++) {
       await page.mouse.wheel(0, -90);
       await page.waitForTimeout(35);
     }
     await page.waitForTimeout(850);
-    for (let step = 0; step < 10; step++) {
+    for (let step = 0; step < 12; step++) {
       await page.mouse.wheel(0, 90);
       await page.waitForTimeout(35);
     }
@@ -369,6 +374,12 @@ test('keeps Orchid nocturne zoom gestures smooth without recapturing the snapsho
   expect(serializations).toBe(0);
   await expect(snapshot).toBeVisible();
   await expect(page.locator('.artwork path')).toHaveCount(21);
+  await expect(page.getByRole('button', { name: '50%', exact: true })).toBeVisible();
+  const snapshotScale = await page.locator('.artwork-surface').evaluate(element => {
+    const scale = element.style.transform.match(/scale\(([^)]+)\)/)?.[1];
+    return scale ? Number(scale) : Number.NaN;
+  });
+  expect(snapshotScale).toBeCloseTo(0.5, 1);
 
   // Repeated zoom-in/zoom-out gestures must not derive the next viewBox from
   // the previous, hidden viewBox. The vector remains cropped only to the host.
