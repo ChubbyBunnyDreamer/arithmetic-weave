@@ -15,6 +15,7 @@ type Camera = Omit<FrameViewport, 'density'>;
 const initialView: View = { zoom: 1, x: 0, y: 0 };
 const zoomSettleDelay = 650;
 const playbackInterval = 1000 / 30;
+const editPreviewDelay = 100;
 const deepZoomMargin = 32;
 const clampZoom = (zoom: number) => Math.min(4, Math.max(0.5, zoom));
 
@@ -139,12 +140,12 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
       `translate3d(${view.x + (1 - ratio) * width / 2}px, ${view.y + (1 - ratio) * height / 2}px, 0) scale(${ratio})`;
     guide.current?.setAttribute('transform', `translate(${viewport.x} ${viewport.y}) scale(${viewport.scale})`);
     activeCamera.current = { viewport, zoom: view.zoom };
-    if (gpu) {
+    if (gpu && (playing || showGpu)) {
       try { gpu.setCamera(viewport); } catch { disableGpu.current(); }
     }
     positionCanvas();
     requestCameraFrame.current?.();
-  }, [size, artWidth, artHeight, fit, frameX, frameY, rasterZoom, gpu, positionCanvas]);
+  }, [size, artWidth, artHeight, fit, frameX, frameY, rasterZoom, gpu, positionCanvas, playing, showGpu]);
   const updateCamera = useRef(applyCamera);
   useLayoutEffect(() => {
     updateCamera.current = applyCamera;
@@ -260,7 +261,7 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
       if (containsAutomaton) callbacks.current.onAutomatonFrame(poseTime, false);
       return;
     }
-    let callback = 0, wake = 0, finished = false;
+    let callback = 0, preview = 0, wake = 0, finished = false;
     let nextFrameAt = 0;
     let visibleSince = 0;
     let lastAutomatonFrame: number | undefined;
@@ -397,6 +398,7 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
     function stop() {
       stopped = true;
       clearTimeout(timer);
+      clearTimeout(preview);
       clearTimeout(wake);
       cancelAnimationFrame(callback);
       requestCameraFrame.current = null;
@@ -456,9 +458,15 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
     };
     if (animatedPlayback) document.addEventListener('visibilitychange', resume);
     if (animatedPlayback && discretePlayback) void run();
-    else if (!animatedPlayback) callback = requestAnimationFrame(run);
+    else if (!animatedPlayback) {
+      // A slider emits many project updates. Coalesce obsolete full-detail
+      // preview renders instead of cancelling and restarting the worker for
+      // every pointer-move sample.
+      if (editing) preview = window.setTimeout(run, editPreviewDelay);
+      else callback = requestAnimationFrame(run);
+    }
     return stop;
-  }, [recipe, frameRecipe, poseTime, sceneQuality, rotating, rasterPlayback, animatedPlayback, gpuPlayback, containsAutomaton, discretePlayback, artWidth, artHeight, background, clock, speed, presentedTime, readDiscreteClock, positionCanvas, gpu]);
+  }, [recipe, frameRecipe, poseTime, sceneQuality, rotating, rasterPlayback, animatedPlayback, gpuPlayback, containsAutomaton, discretePlayback, artWidth, artHeight, background, clock, speed, presentedTime, readDiscreteClock, positionCanvas, gpu, editing]);
 
   const moveView = useCallback((next: View) => {
     const previous = pendingView.current;

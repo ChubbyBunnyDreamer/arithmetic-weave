@@ -205,6 +205,45 @@ test('restores the SVG camera with Fit artwork and recovers layer paging after u
   await expect(page.locator('.layer-row')).toHaveCount(20);
 });
 
+test('coalesces full-detail preview renders during a slider drag', async ({ page, isMobile }) => {
+  test.skip(isMobile, 'The mobile controls use touch gestures; desktop covers pointer dragging.');
+  await page.addInitScript(() => {
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (message, ...args: any[]) {
+      if (message?.type === 'preview' && message.project?.name === '') {
+        const stats = document.documentElement.dataset;
+        stats.previewRenders = String(Number(stats.previewRenders ?? 0) + 1);
+      }
+      return Reflect.apply(post, this, [message, ...args]);
+    };
+  });
+  await page.goto('/');
+  await page.locator('.artwork path').first().waitFor();
+  await page.locator('.render-status').waitFor({ state: 'hidden' });
+  await page.locator('.restore-indicator').waitFor({ state: 'detached' });
+  await page.waitForTimeout(500);
+  const root = page.locator('html');
+  await root.evaluate(element => { delete element.dataset.previewRenders; });
+  const open = page.getByRole('button', { name: 'Open controls', exact: true });
+  if (await open.isVisible()) await open.click();
+  const slider = page.getByRole('slider', { name: 'Opacity', exact: true });
+  const box = (await slider.boundingBox())!;
+  const y = box.y + box.height / 2;
+  const startX = box.x + box.width * 0.8, endX = box.x + box.width * 0.2;
+  await page.mouse.move(startX, y);
+  await page.mouse.down();
+  for (let step = 1; step <= 40; step++) {
+    await page.mouse.move(startX + (endX - startX) * step / 40, y, { steps: 1 });
+    await page.waitForTimeout(16);
+  }
+  const duringDrag = Number(await root.getAttribute('data-preview-renders') ?? 0);
+  expect(duringDrag).toBeLessThan(5);
+  await page.mouse.up();
+  await page.waitForTimeout(300);
+  expect(Number(await root.getAttribute('data-preview-renders') ?? 0)).toBeLessThan(6);
+  await expect(page.locator('.artwork path')).toHaveCount(18);
+});
+
 test('renders without worker support and keeps one slider gesture as one undo step', async ({ page }) => {
   // Failure of Worker construction exercises the documented main-thread path.
   await page.addInitScript(() => Object.defineProperty(window, 'Worker', { value: class { constructor() { throw new Error('Worker unavailable'); } } }));
