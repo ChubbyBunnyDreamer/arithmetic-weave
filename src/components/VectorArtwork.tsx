@@ -1,12 +1,52 @@
-import { memo } from 'react';
+import { memo, type CSSProperties } from 'react';
+import type { CreationAnimation } from '../lib/model';
 import type { VectorScene } from '../lib/render';
 import { layerTransform } from '../lib/svg';
 
-export default memo(function VectorArtwork({ scene, width, height, background }: { scene: VectorScene | null; width: number; height: number; background?: string }) {
+const creationDrawSeconds = 0.75;
+const creationFillSeconds = 0.6;
+const creationStaggerSeconds = 0.28;
+const creationFillDelaySeconds = 0.45;
+
+export default memo(function VectorArtwork({ scene, width, height, background, creation }: {
+  scene: VectorScene | null; width: number; height: number; background?: string; creation?: CreationAnimation | null;
+}) {
+  // The renderer returns the previous scene while a new seed is still being
+  // built. Do not reveal it until the scene's seed matches the requested image.
+  const layers = creation && scene?.seed !== creation.seed ? [] : scene?.layers;
+  let creationIndex = 0;
   return <>
     {background && <rect width={width} height={height} fill={background} />}
-    {scene?.layers.map(layer => <g key={layer.id} data-layer={layer.id} transform={layerTransform(layer, width, height)}>
-      {layer.paths.map((path, index) => <path key={index} d={path.d} fill={path.stroke ? 'none' : path.color} stroke={path.stroke ? path.color : undefined} strokeWidth={path.stroke ? path.width : undefined} strokeLinecap="round" strokeLinejoin="round" opacity={layer.opacity} style={{ mixBlendMode: layer.blend === 'source-over' ? 'normal' : layer.blend }} />)}
+    {layers?.map(layer => <g key={layer.id} data-layer={layer.id} transform={layerTransform(layer, width, height)}>
+      {layer.paths.map((path, index) => {
+        const style = creation ? {
+          '--creation-delay': `${creationIndex * creationStaggerSeconds}s`,
+          '--creation-draw-duration': `${creationDrawSeconds}s`,
+          '--creation-fill-duration': `${creationFillSeconds}s`,
+          '--creation-fill-delay': `${creationFillDelaySeconds}s`,
+          mixBlendMode: layer.blend === 'source-over' ? 'normal' : layer.blend,
+        } as CSSProperties : { mixBlendMode: layer.blend === 'source-over' ? 'normal' : layer.blend } as CSSProperties;
+        const delay = creationIndex++;
+        return <path
+          key={index}
+          className={creation ? 'creation-path' : undefined}
+          data-creation-index={creation ? delay : undefined}
+          data-filled={!path.stroke}
+          d={path.d}
+          fill={path.stroke ? 'none' : path.color}
+          fillOpacity={creation && !path.stroke ? 0 : undefined}
+          opacity={layer.opacity}
+          pathLength={creation ? 1 : undefined}
+          stroke={creation ? path.color : path.stroke ? path.color : undefined}
+          strokeDasharray={creation ? 1 : undefined}
+          strokeDashoffset={creation ? 1 : undefined}
+          strokeOpacity={creation && !path.stroke ? 1 : undefined}
+          strokeWidth={creation ? path.stroke ? path.width : 0.0025 : path.stroke ? path.width : undefined}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          style={style}
+        />;
+      })}
     </g>)}
   </>;
 });

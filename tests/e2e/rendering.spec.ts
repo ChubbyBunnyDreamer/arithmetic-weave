@@ -445,6 +445,24 @@ test('generate image creates a new procedural composition without playback', asy
   await expect(page.getByRole('button', { name: 'Pause', exact: true })).toHaveCount(0);
 });
 
+test('generate image slowly draws the full-detail composition from scratch', async ({ page }) => {
+  await page.goto('/');
+  const paths = page.locator('.artwork path');
+  await expect(paths.first()).toBeAttached();
+  const detailCount = await paths.count();
+  await page.getByRole('button', { name: 'Generate image', exact: true }).click();
+  await expect.poll(() => paths.count()).toBe(detailCount);
+  await expect(paths.first()).toHaveClass(/creation-path/);
+  await expect(paths.last()).toHaveClass(/creation-path/);
+  await expect(page.locator('.artwork-snapshot')).toBeHidden();
+  await page.waitForTimeout(350);
+  const offsets = await paths.evaluateAll(nodes => nodes.map(node => parseFloat(getComputedStyle(node).strokeDashoffset)));
+  expect(offsets.at(0)!).toBeLessThan(1);
+  expect(offsets.at(-1)!).toBe(1);
+  // The reveal is presentational only: no artifact is dropped or simplified.
+  expect(offsets).toHaveLength(detailCount);
+});
+
 test('pans an in-flight animation at 400% and discards obsolete frames on zoom and pause', async ({ page }) => {
   await page.addInitScript(() => {
     const NativeWorker = window.Worker;

@@ -81,3 +81,21 @@ input[aria-invalid="true"] { border-color: #efb69a; }
   .tutorial-chapters .button, .tutorial-next { min-height: 44px; }
   .studio-tutorial { font-size: 14px; }
 }
+
+/* Generate image draws the complete vector in its creation order. The paths
+   themselves and their count never change; only their reveal is animated. */
+.creation-path {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  fill-opacity: 0;
+  animation: creation-draw var(--creation-draw-duration) linear var(--creation-delay) both;
+}
+.creation-path[data-filled="true"] {
+  animation:
+    creation-draw var(--creation-draw-duration) linear var(--creation-delay) both,
+    creation-fill var(--creation-fill-duration) ease-out calc(var(--creation-delay) + var(--creation-fill-delay)) both,
+    creation-outline 0.25s ease-out calc(var(--creation-delay) + var(--creation-fill-delay) + 0.1s) both;
+}
+@keyframes creation-draw { to { stroke-dashoffset: 0; } }
+@keyframes creation-fill { to { fill-opacity: 1; } }
+@keyframes creation-outline { to { stroke-opacity: 0; } }

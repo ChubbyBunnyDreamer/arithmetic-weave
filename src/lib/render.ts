@@ -8,7 +8,7 @@ type Style = { color: string; stroke: boolean; width: number };
 export type Paint = Style & { d: string };
 type GeometryPaint = Style & { commands: Float32Array<ArrayBuffer> };
 type SceneLayerOf<P> = { id: string; name: string; rotation: number; scale: number; opacity: number; blend: Layer['blend']; paths: P[] };
-type Scene<P> = { layers: SceneLayerOf<P>[]; notices: Record<string, string>; empty: boolean };
+type Scene<P> = { layers: SceneLayerOf<P>[]; notices: Record<string, string>; empty: boolean; seed: number };
 export type VectorScene = Scene<Paint>;
 export type GeometryScene = Scene<GeometryPaint>;
 export const enum PathCommand { Move, Line, Cubic, Close }
@@ -396,7 +396,7 @@ type GeometryView = { viewport: FrameViewport; rotation: number };
 async function buildArtwork<P extends GeometryPath, T>(project: Project, options: RenderOptions, work: Work,
   path: () => P, paint: (path: P, style: Style) => T | undefined, reuseFields = false, view?: GeometryView): Promise<Scene<T>> {
   const time = options.time ?? project.motion.time;
-  const scene: Scene<T> = { layers: [], notices: {}, empty: true };
+  const scene: Scene<T> = { layers: [], notices: {}, empty: true, seed: project.seed };
   const quality = options.quality ?? 1;
   for (const layer of project.layers) {
     if (!layer.visible || layer.opacity === 0) continue;

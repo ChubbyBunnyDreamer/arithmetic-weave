@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
 import { Expand, Focus, Minus, Plus } from 'lucide-react';
-import type { Project } from '../lib/model';
+import type { CreationAnimation, Project } from '../lib/model';
 import { AUTOMATON_GENERATIONS_PER_SECOND, automatonGeneration, hasAutomaton, hasRelationAnimation, LAST_AUTOMATON_GENERATION } from '../lib/relations';
 import { dimensions } from '../lib/model';
 import { Renderer } from '../lib/worker-client';
@@ -25,11 +25,12 @@ function anchoredView(start: View, factor: number, from: Point, to: Point = from
   return { zoom, x: to.x - (from.x - start.x) * ratio, y: to.y - (from.y - start.y) * ratio };
 }
 
-export default function Artboard({ project, playing, editing, clock, presentedTime, onError, onFrame, onAutomatonFrame, onNotices }: {
-  project: Project; playing: boolean; editing: boolean; clock: MutableRefObject<number>;
+export default function Artboard({ project, creation, playing, editing, clock, presentedTime, onError, onFrame, onAutomatonFrame, onCreationScene, onNotices }: {
+  project: Project; creation: CreationAnimation | null; playing: boolean; editing: boolean; clock: MutableRefObject<number>;
   presentedTime: MutableRefObject<number | null>;
   onError: (message: string) => void; onFrame: (time: number) => void;
-  onAutomatonFrame: (time: number, finished: boolean) => void; onNotices?: (notices: Record<string, string>) => void;
+  onAutomatonFrame: (time: number, finished: boolean) => void; onCreationScene: (creation: CreationAnimation) => void;
+  onNotices?: (notices: Record<string, string>) => void;
 }) {
   const host = useRef<HTMLDivElement>(null), renderer = useRef<Renderer | null>(null);
   const [size, setSize] = useState<[number, number]>([600, 600]);
@@ -197,10 +198,10 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
     interactionRef.current = true;
     // Animated surfaces already have their own camera path. The snapshot is
     // only for the settled, static vector preview.
-    if (playing || showFrame || showGpu) return;
+    if (playing || creation || showFrame || showGpu) return;
     if (snapshotReady.current) setSnapshotVisible(true);
     else void captureSnapshot();
-  }, [captureSnapshot, playing, showFrame, showGpu]);
+  }, [captureSnapshot, playing, creation, showFrame, showGpu]);
   useLayoutEffect(() => {
     if (snapshotCanvas.current) snapshotCanvas.current.hidden = true;
   }, []);
@@ -208,11 +209,27 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
     if (playing) setSnapshotVisible(false);
   }, [playing, setSnapshotVisible]);
   useEffect(() => {
+    if (!creation || scene?.seed !== creation.seed) return;
+    onCreationScene(creation);
+  }, [creation, scene, onCreationScene]);
+  useEffect(() => {
     if (!showFrame && !showGpu) return;
     snapshotVisibleRef.current = false;
     if (snapshotCanvas.current) snapshotCanvas.current.hidden = true;
     if (vectorSvg.current) vectorSvg.current.style.display = 'none';
   }, [showFrame, showGpu]);
+  // A new image starts on a blank vector. Hide every cached or GPU surface
+  // synchronously so an old preset can never bleed through while it renders.
+  useLayoutEffect(() => {
+    if (!creation) return;
+    snapshotVisibleRef.current = false;
+    if (snapshotCanvas.current) snapshotCanvas.current.hidden = true;
+    if (vectorSvg.current) vectorSvg.current.style.display = 'block';
+    if (canvas.current) canvas.current.hidden = true;
+    if (gpu) gpu.canvas.hidden = true;
+    setShowFrame(false);
+    setShowGpu(false);
+  }, [creation, gpu]);
   const applyCamera = useCallback((view: View) => {
     const [width, height] = size;
     const viewport: Camera = {
@@ -338,10 +355,10 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
   // Rasterize the settled vector once while the user is idle. Pan and zoom can
   // then move a composited canvas instead of re-rendering complex SVG paths.
   useEffect(() => {
-    if (playing || showFrame || showGpu || editing || !scene) return;
+    if (playing || creation || showFrame || showGpu || editing || !scene) return;
     const timer = window.setTimeout(() => void captureSnapshot(), 100);
     return () => clearTimeout(timer);
-  }, [recipe, scene, playing, showFrame, showGpu, editing, size, captureSnapshot]);
+  }, [recipe, scene, playing, creation, showFrame, showGpu, editing, size, captureSnapshot]);
   const rotating = playing && speed !== 0 && !changesWithTime;
   // At deep zoom, even rotating prebuilt SVG paths can trigger expensive
   // rasterization. The worker reuses the same paths and clips to the viewport.
@@ -693,7 +710,7 @@ export default function Artboard({ project, playing, editing, clock, presentedTi
           <g transform={`translate(${frameX} ${frameY}) scale(${fit})`}>
             <g>
               <rect width={artWidth} height={artHeight} fill={project.background} />
-              <g ref={rotationGroup}><VectorArtwork scene={scene} width={artWidth} height={artHeight} /></g>
+              <g ref={rotationGroup}><VectorArtwork key={creation?.token ?? 'complete'} creation={creation} scene={scene} width={artWidth} height={artHeight} /></g>
             </g>
           </g>
         </svg>

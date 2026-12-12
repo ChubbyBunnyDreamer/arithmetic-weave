@@ -10,7 +10,7 @@ import PresetThumbnail from './components/PresetThumbnail';
 import StudioTutorial from './components/StudioTutorial';
 import { DraftInput, IconButton, Modal, Range, Section, Select, Toggle } from './components/Controls';
 import { useProject } from './hooks/useProject';
-import { createLayer, dimensions, PALETTES, serializeProject, type Layer, type Locks, type Project } from './lib/model';
+import { createLayer, dimensions, PALETTES, serializeProject, type CreationAnimation, type Layer, type Locks, type Project } from './lib/model';
 import { freshPreset, PRESETS, varyProject } from './lib/presets';
 import { Renderer } from './lib/worker-client';
 
@@ -28,12 +28,16 @@ function formatPlayhead(time: number) {
 }
 
 function nextSeed() { return crypto.getRandomValues(new Uint32Array(1))[0]; }
+const creationAnimationDuration = 8000;
 
 export default function App() {
   const { project, editing, getCurrent, edit, begin, end, goBack, goForward, canUndo, canRedo, saved, ready } = useProject();
   const [selected, setSelected] = useState(project.layers[0].id);
   const layer = project.layers.find(l => l.id === selected) ?? project.layers[0];
   const [playing, setPlaying] = useState(false);
+  const [creation, setCreation] = useState<CreationAnimation | null>(null);
+  const creationTimer = useRef(0);
+  const creationReadyToken = useRef(0);
   const hasVisibleAutomaton = project.layers.some(l => l.visible && l.opacity > 0 && hasAutomaton(l.relations));
   const presentedTime = useRef<number | null>(null);
   const [presentedGeneration, setPresentedGeneration] = useState(automatonGeneration(project.motion.time));
@@ -45,8 +49,21 @@ export default function App() {
   }, []);
   const clock = useRef(project.motion.time);
   const [editSession, resetDrafts] = useState(0);
-  const undoProject = useCallback(() => { setPlaying(false); const p = goBack(); resetDrafts(n => n + 1); clock.current = p.motion.time; updatePlayhead(p.motion.time); }, [goBack, updatePlayhead]);
-  const redoProject = useCallback(() => { setPlaying(false); const p = goForward(); resetDrafts(n => n + 1); clock.current = p.motion.time; updatePlayhead(p.motion.time); }, [goForward, updatePlayhead]);
+  const stopCreation = useCallback(() => {
+    clearTimeout(creationTimer.current);
+    creationTimer.current = 0;
+    setCreation(null);
+  }, []);
+  // The reveal clock starts only after the new seed's full-detail scene is
+  // available. A slow preset therefore still gets its complete slow reveal.
+  const handleCreationScene = useCallback((current: CreationAnimation) => {
+    if (creationReadyToken.current === current.token) return;
+    creationReadyToken.current = current.token;
+    clearTimeout(creationTimer.current);
+    creationTimer.current = window.setTimeout(() => setCreation(null), creationAnimationDuration);
+  }, []);
+  const undoProject = useCallback(() => { setPlaying(false); stopCreation(); const p = goBack(); resetDrafts(n => n + 1); clock.current = p.motion.time; updatePlayhead(p.motion.time); }, [goBack, updatePlayhead, stopCreation]);
+  const redoProject = useCallback(() => { setPlaying(false); stopCreation(); const p = goForward(); resetDrafts(n => n + 1); clock.current = p.motion.time; updatePlayhead(p.motion.time); }, [goForward, updatePlayhead, stopCreation]);
   const [tab, setTab] = useState<'design' | 'motion'>('design');
   const [mobilePanel, setMobilePanel] = useState(false);
   const controlsButton = useRef<HTMLButtonElement>(null);
@@ -79,6 +96,7 @@ export default function App() {
   useEffect(() => { clock.current = project.motion.time; updatePlayhead(project.motion.time); }, [project.motion.time, updatePlayhead]);
   useEffect(() => { setLayerPage(page => Math.min(page, Math.max(0, Math.ceil(project.layers.length / 20) - 1))); }, [project.layers.length]);
   useEffect(() => { if (!toast) return; const id = setTimeout(() => setToast(''), 6000); return () => clearTimeout(id); }, [toast]);
+  useEffect(() => () => clearTimeout(creationTimer.current), []);
 
   const patchLayer = (patch: Partial<Layer>) => edit(p => ({ ...p, layers: p.layers.map(l => l.id === layer.id ? { ...l, ...patch } : l) }));
   const patchMotion = (patch: Partial<Project['motion']>) => edit(p => ({ ...p, motion: { ...p.motion, ...patch } }));
@@ -121,7 +139,12 @@ export default function App() {
     if (resetGeneration) resetPlayhead(0);
     edit(p => ({ ...p, seed, motion: { ...p.motion, rotate: false, ...(resetGeneration ? { time: 0 } : {}) }}));
   };
-  const generateImage = () => changeSeed(nextSeed());
+  const generateImage = () => {
+    const seed = nextSeed();
+    clearTimeout(creationTimer.current);
+    setCreation(previous => ({ seed, token: (previous?.token ?? 0) + 1 }));
+    changeSeed(seed);
+  };
   const pause = () => seek(captureTime(project.motion.time));
   const onAutomatonFrame = (time: number, finished: boolean) => {
     setPresentedGeneration(automatonGeneration(time));
@@ -129,6 +152,7 @@ export default function App() {
   };
   const togglePlayback = () => {
     if (playing) { pause(); return; }
+    stopCreation();
     // “Bring it to life” means procedural generation, not a spinning canvas.
     // Legacy projects may contain rotation; starting playback always disables it.
     // If no procedural source is configured, enable a gentle breathing twist.
@@ -160,7 +184,7 @@ export default function App() {
   }, [save, undoProject, redoProject]);
 
   const load = (p: Project, presetId?: string) => {
-    resetDrafts(n => n + 1); setLoadedPresetId(presetId); setLayerPage(0);
+    resetDrafts(n => n + 1); setLoadedPresetId(presetId); setLayerPage(0); stopCreation();
     setPlaying(false); clock.current = p.motion.time; updatePlayhead(p.motion.time); edit(structuredClone(p)); setSelected(p.layers[0].id);
   };
   const importFile = async (file?: File) => {
@@ -181,7 +205,7 @@ export default function App() {
   };
   const makeVariation = (gentle: boolean) => {
     if (Object.values(locks).every(Boolean)) { notify('Unlock a parameter group to create a variation.'); return; }
-    setPlaying(false); clock.current = 0; updatePlayhead(0); edit(varyProject(snapshot(), nextSeed(), locks, gentle));
+    setPlaying(false); stopCreation(); clock.current = 0; updatePlayhead(0); edit(varyProject(snapshot(), nextSeed(), locks, gentle));
   };
   const savePreset = () => { if (playing) pause(); setModal('savePreset'); };
   const exportArtwork = async (format = exportFormat, target = snapshot(), close = true) => {
@@ -224,7 +248,7 @@ export default function App() {
         <div className="stage" style={{ '--art-background': project.background } as React.CSSProperties}>
           <div className="stage-caption"><span className="eyebrow">THE BEAUTY BETWEEN NUMBERS</span><span className="stage-subtitle">A little structure. Infinite possibility.</span></div>
           <div className="stage-format"><span>{project.aspect === 'square' ? '1:1' : project.aspect === 'portrait' ? '3:4' : '4:3'}</span><Square size={12} /></div>
-          <Artboard key={ready ? 'ready' : 'restoring'} editing={editing} onNotices={updateNotices} project={project} playing={playing} clock={clock} presentedTime={presentedTime} onError={notify} onFrame={updatePlayhead} onAutomatonFrame={onAutomatonFrame} />
+          <Artboard key={ready ? 'ready' : 'restoring'} creation={creation} editing={editing} onNotices={updateNotices} project={project} playing={playing} clock={clock} presentedTime={presentedTime} onError={message => { stopCreation(); notify(message); }} onFrame={updatePlayhead} onAutomatonFrame={onAutomatonFrame} onCreationScene={handleCreationScene} />
           <div className="stage-footnote"><span className="formula-label">{visiblePrimes.length ? visiblePrimes.map(p => `p ${p}`).join(' / ') : project.layers.some(l => l.visible) ? 'Procedural field' : 'All layers hidden'}</span><span>{project.layers.filter(l => l.visible).length} {project.layers.filter(l => l.visible).length === 1 ? 'layer' : 'layers'} · seed {project.seed}</span></div>
           <button className="play-button" onClick={generateImage} aria-label="Generate image" title="Generate a new procedural image"><Sparkles size={16} /><span>Generate image</span></button>
         </div>
