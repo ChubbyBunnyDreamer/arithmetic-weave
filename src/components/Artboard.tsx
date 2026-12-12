@@ -376,10 +376,7 @@ export default function Artboard({ project, creation, playing, editing, clock, p
     if (!gpuPlayback && !rasterPlayback && saved?.time === poseTime && saved.quality === sceneQuality) {
       setScene(saved.scene);
       setShowFrame(false);
-      setShowGpu(false);
       setRendering(false);
-      if (gpu) gpu.canvas.hidden = true;
-      if (vectorSvg.current) vectorSvg.current.style.display = 'block';
       callbacks.current.onNotices?.(saved.scene.notices);
       if (containsAutomaton) callbacks.current.onAutomatonFrame(poseTime, false);
       return;
