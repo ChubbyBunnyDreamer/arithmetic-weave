@@ -16,6 +16,7 @@ const initialView: View = { zoom: 1, x: 0, y: 0 };
 const zoomSettleDelay = 650;
 const playbackInterval = 1000 / 60;
 const cpuPlaybackInterval = 1000 / 30;
+const motionRevealSeconds = 1.5;
 const editPreviewDelay = 100;
 const deepZoomMargin = 32;
 const clampZoom = (zoom: number) => Math.min(4, Math.max(0.5, zoom));
@@ -26,11 +27,12 @@ function anchoredView(start: View, factor: number, from: Point, to: Point = from
   return { zoom, x: to.x - (from.x - start.x) * ratio, y: to.y - (from.y - start.y) * ratio };
 }
 
-export default function Artboard({ project, creation, playing, editing, clock, presentedTime, onError, onFrame, onAutomatonFrame, onCreationScene, onNotices }: {
+export default function Artboard({ project, creation, playing, editing, clock, presentedTime, onError, onFrame, onAutomatonFrame, onCreationScene, onAnimationComplete, onNotices }: {
   project: Project; creation: CreationAnimation | null; playing: boolean; editing: boolean; clock: MutableRefObject<number>;
   presentedTime: MutableRefObject<number | null>;
   onError: (message: string) => void; onFrame: (time: number) => void;
   onAutomatonFrame: (time: number, finished: boolean) => void; onCreationScene: (creation: CreationAnimation) => void;
+  onAnimationComplete?: () => void;
   onNotices?: (notices: Record<string, string>) => void;
 }) {
   const host = useRef<HTMLDivElement>(null), renderer = useRef<Renderer | null>(null);
@@ -73,8 +75,8 @@ export default function Artboard({ project, creation, playing, editing, clock, p
   const rotationGroup = useRef<SVGGElement>(null);
   const cancelPreview = useRef(() => {});
   const drag = useRef<{ id: number; view: View; start: Point } | null>(null);
-  const callbacks = useRef({ onError, onFrame, onAutomatonFrame, onNotices });
-  callbacks.current = { onError, onFrame, onAutomatonFrame, onNotices };
+  const callbacks = useRef({ onError, onFrame, onAutomatonFrame, onCreationScene, onAnimationComplete, onNotices });
+  callbacks.current = { onError, onFrame, onAutomatonFrame, onCreationScene, onAnimationComplete, onNotices };
 
   useEffect(() => {
     const observer = new ResizeObserver(([entry]) => {
@@ -295,6 +297,7 @@ export default function Artboard({ project, creation, playing, editing, clock, p
   // Twist is part of procedural geometry, not a cached-sprite transform.
   const gpuStaticTransform = gpu !== null && playing && (speed !== 0 || twist)
     && !relationAnimation && !containsAutomaton;
+  const gpuRevealMotion = gpuStaticTransform && twist && speed === 0;
   const discretePlayback = containsAutomaton && !continuousMotion && speed === 0;
   const discreteStart = useRef<{ time: number; now: number } | null>(null);
   const readDiscreteClock = useCallback(() => {
@@ -357,12 +360,21 @@ export default function Artboard({ project, creation, playing, editing, clock, p
       };
     }
     let last = performance.now(), notified = last, frame = 0;
+    const revealStart = performance.now();
+    let revealFinished = false;
     let lastRotationFrame = -Infinity;
     const tick = (now: number) => {
       const elapsed = Math.max(0, now - last);
       clock.current += elapsed / 1000;
       last = now;
-      if (gpuStaticTransform) {
+      if (gpuRevealMotion && !revealFinished) {
+        const progress = Math.max(0, Math.min(1, (now - revealStart) / 1000 / motionRevealSeconds));
+        gpu.setCreationProgress(progress);
+        if (progress >= 1) {
+          revealFinished = true;
+          callbacks.current.onAnimationComplete?.();
+        }
+      } else if (gpuStaticTransform) {
         if (now - lastRotationFrame + 0.5 >= playbackInterval) {
           if (lastRotationFrame !== -Infinity) observeFrameTime(elapsed);
           position(true);
@@ -381,7 +393,7 @@ export default function Artboard({ project, creation, playing, editing, clock, p
     document.addEventListener('visibilitychange', resume);
     frame = requestAnimationFrame(tick);
     return () => { active = false; cancelAnimationFrame(frame); document.removeEventListener('visibilitychange', resume); };
-  }, [playing, speed, clock, presentedTime, artWidth, artHeight, project.motion.time, changesWithTime, discretePlayback, readDiscreteClock, gpu, gpuStaticTransform, motion.twist, motion.speed, motion.amplitude, observeFrameTime]);
+  }, [playing, speed, clock, presentedTime, artWidth, artHeight, project.motion.time, changesWithTime, discretePlayback, readDiscreteClock, gpu, gpuStaticTransform, gpuRevealMotion, motion.twist, motion.speed, motion.amplitude, observeFrameTime]);
 
   const gpuGeometryAnimation = changesWithTime && !gpuStaticTransform;
   const poseTime = gpuStaticTransform ? 0 : changesWithTime ? motion.time : 0;
@@ -524,7 +536,7 @@ export default function Artboard({ project, creation, playing, editing, clock, p
             const geometry = await engine.drawGeometry(recipe, geometryTime, activeQuality, view);
             if (stopped || (animatedPlayback && document.hidden)) return;
             if (!geometry) { disableGpu.current(); return; }
-            await gpu.draw(geometry, artWidth, artHeight, background, rotation);
+            await gpu.draw(geometry, artWidth, artHeight, background, rotation, gpuRevealMotion);
             if (stopped) return;
             const empty = cropped ? (pose?.recipe === recipe && pose.empty && geometry.empty) : geometry.empty;
             pose = { recipe, time: geometryTime, quality: activeQuality, cropped, empty, notices: geometry.notices };

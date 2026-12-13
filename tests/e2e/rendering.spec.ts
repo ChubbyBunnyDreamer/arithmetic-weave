@@ -859,7 +859,7 @@ test('keeps dense presets at display rate without rebuilding geometry', async ({
   }
 });
 
-test('animates twist-only GPU pose without rebuilding geometry', async ({ page }) => {
+test('reveals twist-only GPU artwork without rebuilding geometry', async ({ page }) => {
   await page.addInitScript(() => {
     const getExtension = WebGL2RenderingContext.prototype.getExtension;
     WebGL2RenderingContext.prototype.getExtension = function (name: string) {
@@ -870,6 +870,10 @@ test('animates twist-only GPU pose without rebuilding geometry', async ({ page }
       if (message?.type === 'geometry') {
         document.documentElement.dataset.geometryRequests =
           String(Number(document.documentElement.dataset.geometryRequests ?? 0) + 1);
+      }
+      if (message?.type === 'creation') {
+        document.documentElement.dataset.creationMessages =
+          String(Number(document.documentElement.dataset.creationMessages ?? 0) + 1);
       }
       return Reflect.apply(post, this, [message, ...args]);
     };
@@ -887,11 +891,13 @@ test('animates twist-only GPU pose without rebuilding geometry', async ({ page }
   await expect(page.locator('.artwork path').first()).toBeAttached();
   await playAnimation(page);
   await expect(page.locator('html')).toHaveAttribute('data-geometry-requests', '1');
+  await expect(page.locator('html').getAttribute('data-creation-messages')).not.toBeNull();
   await expect(canvas).toBeVisible();
   const before = await canvas.screenshot();
   await page.waitForTimeout(2000);
   const after = await canvas.screenshot();
   expect(before.equals(after)).toBe(false);
+  await expect(page.locator('.motion-buttons').getByRole('button', { name: 'Play animation', exact: true })).toBeVisible();
 });
 
 test('animates the SVG preview if the worker has no canvas support', async ({ page }) => {
