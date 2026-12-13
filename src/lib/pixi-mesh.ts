@@ -150,6 +150,11 @@ export class ArtworkShader extends Shader {
     uniforms.uPoseTwist = twist;
     this.creation.update();
   }
+
+  getPose() {
+    const uniforms = this.creation.uniforms as { uPoseRotation: number; uPoseTwist: number };
+    return { rotation: uniforms.uPoseRotation, twist: uniforms.uPoseTwist };
+  }
 }
 
 export class ArtworkMesh extends Mesh<Geometry, ArtworkShader> {

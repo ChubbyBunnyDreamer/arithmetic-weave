@@ -34,9 +34,38 @@ async function instrumentSceneState(page: Page) {
 const sceneEvents = (page: Page) => page.evaluate<Array<{
   command: string;
   backgroundAttached: boolean;
+  backgroundPose: { rotation: number; twist: number };
+  backgroundVertexCount: number;
+  backgroundIndexCount: number;
   meshCount: number;
   layerIds: string[];
+  meshes: Array<{
+    id: string;
+    attached: boolean;
+    visible: boolean;
+    alpha: number;
+    vertexCount: number;
+    indexCount: number;
+  }>;
 }>>(() => (window as any).__pixiSceneEvents ?? []);
+
+function expectCompleteMeshes(event: Awaited<ReturnType<typeof sceneEvents>>[number], expectedIds: string[]) {
+  expect(event.backgroundAttached).toBe(true);
+  expect(event.backgroundPose).toEqual({ rotation: 0, twist: 0 });
+  expect(event.backgroundVertexCount).toBe(4);
+  expect(event.backgroundIndexCount).toBe(6);
+  expect(event.meshCount).toBe(expectedIds.length);
+  expect(event.layerIds).toEqual(expectedIds);
+  expect(event.meshes.map(mesh => mesh.id)).toEqual(expectedIds);
+  for (const mesh of event.meshes) {
+    expect(mesh.attached).toBe(true);
+    expect(mesh.visible).toBe(true);
+    expect(mesh.alpha).toBeGreaterThan(0);
+    expect(mesh.vertexCount).toBeGreaterThan(0);
+    expect(mesh.indexCount).toBeGreaterThanOrEqual(3);
+    expect(mesh.indexCount % 3).toBe(0);
+  }
+}
 
 test('Firefox GPU motion regression keeps shader-linked artwork visible', async ({ page, browserName }) => {
   test.skip(browserName !== 'firefox', 'This regression is Firefox-specific.');
@@ -54,8 +83,9 @@ test('Firefox GPU motion regression keeps shader-linked artwork visible', async 
   await canvas.waitFor({ state: 'visible', timeout: 15000 });
   await page.waitForTimeout(3000);
   await expect.poll(async () => (await sceneEvents(page)).filter(event =>
-    event.command === 'draw' && event.backgroundAttached === false &&
-    event.layerIds.join(',') === 'verdant-a,verdant-b').length).toBeGreaterThan(0);
+    event.command === 'draw' && event.layerIds.join(',') === 'verdant-a,verdant-b').length).toBeGreaterThan(0);
+  expectCompleteMeshes((await sceneEvents(page)).find(event =>
+    event.command === 'draw' && event.layerIds.join(',') === 'verdant-a,verdant-b')!, ['verdant-a', 'verdant-b']);
 
   const breathingStart = await canvas.screenshot();
   await page.waitForTimeout(600);
@@ -69,8 +99,9 @@ test('Firefox GPU motion regression keeps shader-linked artwork visible', async 
   await expect.poll(async () => (await sceneEvents(page)).filter(event =>
     event.command === 'clear' && event.meshCount === 0).length).toBeGreaterThan(0);
   await expect.poll(async () => (await sceneEvents(page)).filter(event =>
-    event.command === 'draw' && event.backgroundAttached === false &&
-    event.layerIds.join(',') === 'solar-a,solar-b').length).toBeGreaterThan(0);
+    event.command === 'draw' && event.layerIds.join(',') === 'solar-a,solar-b').length).toBeGreaterThan(0);
+  expectCompleteMeshes((await sceneEvents(page)).find(event =>
+    event.command === 'draw' && event.layerIds.join(',') === 'solar-a,solar-b')!, ['solar-a', 'solar-b']);
   const switched = await canvas.screenshot();
   expect(switched.equals(breathingEnd)).toBe(false);
 

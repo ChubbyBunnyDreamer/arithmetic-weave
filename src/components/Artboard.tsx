@@ -525,7 +525,7 @@ export default function Artboard({ project, creation, playing, editing, clock, p
     const restoreFullGpu = async () => {
       const geometry = await engine.drawGeometry(recipe, poseTime, 1);
       if (stopped || !geometry) { if (!geometry) disableGpu.current(); return; }
-      await gpu!.draw(geometry, artWidth, artHeight, background, poseTime * speed, false, false);
+      await gpu!.draw(geometry, artWidth, artHeight, background, poseTime * speed, false, true);
       if (stopped) return;
       gpu!.canvas.hidden = false;
       setShowGpu(true);
@@ -580,7 +580,7 @@ export default function Artboard({ project, creation, playing, editing, clock, p
             const geometry = await engine.drawGeometry(recipe, geometryTime, activeQuality, view);
             if (stopped || (animatedPlayback && document.hidden)) return;
             if (!geometry) { disableGpu.current(); return; }
-            await gpu.draw(geometry, artWidth, artHeight, background, rotation, gpuRevealMotion, false);
+            await gpu.draw(geometry, artWidth, artHeight, background, rotation, gpuRevealMotion, true);
             if (stopped) return;
             const empty = cropped ? (pose?.recipe === recipe && pose.empty && geometry.empty) : geometry.empty;
             pose = { recipe, time: geometryTime, quality: activeQuality, cropped, empty, notices: geometry.notices };
@@ -748,7 +748,7 @@ export default function Artboard({ project, creation, playing, editing, clock, p
         if (stopped) return;
         if (!geometry) { showVector(); disableGpu.current(); return; }
         gpu.setCamera(activeCamera.current.viewport);
-        await gpu.draw(geometry, artWidth, artHeight, background, 0, true, false);
+        await gpu.draw(geometry, artWidth, artHeight, background, 0, true, true);
         if (stopped) return;
         gpu.canvas.hidden = false;
         setShowGpu(true);
@@ -904,7 +904,6 @@ export default function Artboard({ project, creation, playing, editing, clock, p
         <svg ref={vectorSvg} className="artwork" xmlns="http://www.w3.org/2000/svg" viewBox={`${width / 2 - width / (2 * rasterZoomRef.current)} ${height / 2 - height / (2 * rasterZoomRef.current)} ${width / rasterZoomRef.current} ${height / rasterZoomRef.current}`} role="img" aria-label={`${project.name}, a generative arithmetic composition`} style={{ width, height }}>
           <g transform={`translate(${frameX} ${frameY}) scale(${fit})`}>
             <g>
-              <rect width={artWidth} height={artHeight} fill={project.background} />
               <g ref={rotationGroup}><VectorArtwork key={creation?.token ?? 'complete'} creation={creation} scene={scene} width={artWidth} height={artHeight} /></g>
             </g>
           </g>

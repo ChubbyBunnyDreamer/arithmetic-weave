@@ -4,10 +4,23 @@ import type { FrameViewport, MeshScene } from './render';
 import { ArtworkMesh, ArtworkShader } from './pixi-mesh';
 import { meshCurveTolerance, rectangleMeshData } from './mesh-geometry';
 
+export type PixiMeshState = {
+  id: string;
+  attached: boolean;
+  visible: boolean;
+  alpha: number;
+  vertexCount: number;
+  indexCount: number;
+};
+
 export type PixiSceneState = {
   backgroundAttached: boolean;
+  backgroundPose: { rotation: number; twist: number };
+  backgroundVertexCount: number;
+  backgroundIndexCount: number;
   meshCount: number;
   layerIds: string[];
+  meshes: PixiMeshState[];
 };
 
 export class PixiArtwork {
@@ -16,12 +29,15 @@ export class PixiArtwork {
   private readonly layers = new Container();
   private readonly meshById = new Map<string, ArtworkMesh>();
   private readonly shader = new ArtworkShader();
+  private readonly backgroundShader = new ArtworkShader();
   private camera: FrameViewport | null = null;
   private hasScene = false;
 
   private constructor(private readonly app: Application, private readonly canvas: OffscreenCanvas) {
-    this.background = new ArtworkMesh(rectangleMeshData('#000000', 1, 1), this.shader);
-    this.artwork.addChild(this.layers);
+    this.background = new ArtworkMesh(rectangleMeshData('#000000', 1, 1), this.backgroundShader);
+    this.backgroundShader.setPose(0, 0);
+    this.backgroundShader.setCreationProgress(1);
+    this.artwork.addChild(this.background, this.layers);
     this.app.stage.addChild(this.artwork);
   }
 
@@ -55,9 +71,8 @@ export class PixiArtwork {
 
   draw(scene: MeshScene, width: number, height: number, background: string, creation = false, transparent = false,
         includeBackground = true): PixiSceneState {
-    // The editor stage already supplies the project background. Keep the export
-    // rectangle completely out of the preview render graph; merely hiding it
-    // still leaves a pose-transformed mesh in Pixi's scene.
+    // Keep an opaque, static background below blended artwork. It uses a
+    // separate shader so motion pose transforms never move or shear it.
     if (includeBackground && !transparent) {
       this.background.update(rectangleMeshData(background, width, height));
       if (this.background.parent !== this.artwork) this.artwork.addChildAt(this.background, 0);
@@ -102,7 +117,8 @@ export class PixiArtwork {
     // browsers. The detached meshes and their map entries are garbage-collected.
     this.layers.removeChildren();
     this.meshById.clear();
-    this.background.removeFromParent();
+    if (this.background.parent !== this.artwork) this.artwork.addChildAt(this.background, 0);
+    this.backgroundShader.setCreationProgress(1);
     this.shader.setCreationProgress(1);
     this.hasScene = false;
     this.app.render();
@@ -112,8 +128,19 @@ export class PixiArtwork {
   getSceneState(): PixiSceneState {
     return {
       backgroundAttached: this.background.parent !== null,
+      backgroundPose: this.backgroundShader.getPose(),
+      backgroundVertexCount: this.background.geometry.getBuffer('aPosition').data.length / 2,
+      backgroundIndexCount: this.background.geometry.indexBuffer.data.length,
       meshCount: this.meshById.size,
       layerIds: Array.from(this.meshById.keys()),
+      meshes: Array.from(this.meshById, ([id, mesh]) => ({
+        id,
+        attached: mesh.parent === this.layers,
+        visible: mesh.visible,
+        alpha: mesh.alpha,
+        vertexCount: mesh.geometry.getBuffer('aPosition').data.length / 2,
+        indexCount: mesh.geometry.indexBuffer.data.length,
+      })),
     };
   }
 

@@ -33,9 +33,42 @@ async function pauseAnimation(page: Page) {
 type PixiSceneEvent = {
   command: 'clear' | 'draw' | 'export';
   backgroundAttached: boolean;
+  backgroundPose: { rotation: number; twist: number };
+  backgroundVertexCount: number;
+  backgroundIndexCount: number;
   meshCount: number;
   layerIds: string[];
+  meshes: Array<{
+    id: string;
+    attached: boolean;
+    visible: boolean;
+    alpha: number;
+    vertexCount: number;
+    indexCount: number;
+  }>;
 };
+
+function expectStaticBackground(event: PixiSceneEvent) {
+  expect(event.backgroundAttached).toBe(true);
+  expect(event.backgroundPose).toEqual({ rotation: 0, twist: 0 });
+  expect(event.backgroundVertexCount).toBe(4);
+  expect(event.backgroundIndexCount).toBe(6);
+}
+
+function expectCompleteMeshes(event: PixiSceneEvent, expectedIds: string[]) {
+  expectStaticBackground(event);
+  expect(event.meshCount).toBe(expectedIds.length);
+  expect(event.layerIds).toEqual(expectedIds);
+  expect(event.meshes.map(mesh => mesh.id)).toEqual(expectedIds);
+  for (const mesh of event.meshes) {
+    expect(mesh.attached, `${mesh.id}: attached`).toBe(true);
+    expect(mesh.visible, `${mesh.id}: visible`).toBe(true);
+    expect(mesh.alpha, `${mesh.id}: alpha`).toBeGreaterThan(0);
+    expect(mesh.vertexCount, `${mesh.id}: vertices`).toBeGreaterThan(0);
+    expect(mesh.indexCount, `${mesh.id}: indices`).toBeGreaterThanOrEqual(3);
+    expect(mesh.indexCount % 3, `${mesh.id}: triangles`).toBe(0);
+  }
+}
 
 async function instrumentPixiSceneState(page: Page) {
   await page.addInitScript(() => {
@@ -163,7 +196,7 @@ test('renders, animates, and zooms one native PixiJS surface', async ({ page }) 
           String(Number(document.documentElement.dataset.viewRequests ?? 0) + 1);
       }
       if (message?.type === 'draw') {
-        document.documentElement.dataset.lastBackgroundIncluded = String(message.includeBackground === true);
+        document.documentElement.dataset.lastBackgroundIncluded = String(message.includeBackground !== false);
       }
       return Reflect.apply(post, this, [message, ...args]);
     };
@@ -208,7 +241,7 @@ test('renders, animates, and zooms one native PixiJS surface', async ({ page }) 
   expect(updatedCreationMessages).toBeGreaterThan(creationMessages);
   expect(updatedCreationMessages).toBeLessThanOrEqual(creationMessages + 60);
   expect(await root.getAttribute('data-bitmap-requests')).toBeNull();
-  await expect(root).toHaveAttribute('data-last-background-included', 'false');
+  await expect(root).toHaveAttribute('data-last-background-included', 'true');
   await expect.poll(() => canvas.evaluate((surface: HTMLCanvasElement) => {
     return surface.width === Math.round(surface.clientWidth * devicePixelRatio)
       && surface.height === Math.round(surface.clientHeight * devicePixelRatio);
@@ -607,8 +640,9 @@ test('generate image clears and redraws the actual GPU scene', async ({ page }) 
   await expect.poll(async () => (await readSceneEvents(page)).filter(event =>
     event.command === 'clear' && event.meshCount === 0).length).toBeGreaterThan(0);
   await expect.poll(async () => (await readSceneEvents(page)).filter(event =>
-    event.command === 'draw' && event.backgroundAttached === false && event.meshCount === 2).length).toBeGreaterThan(0);
-  expect((await readSceneEvents(page)).filter(event => event.backgroundAttached)).toEqual([]);
+    event.command === 'draw' && event.meshCount === 2).length).toBeGreaterThan(0);
+  const draw = (await readSceneEvents(page)).find(event => event.command === 'draw' && event.meshCount === 2);
+  expectCompleteMeshes(draw!, ['verdant-a', 'verdant-b']);
 });
 
 test('generate image uses a smooth GPU creation reveal without dropping detail', async ({ page }) => {
@@ -652,18 +686,15 @@ test('hides stale GPU artwork while switching presets during motion playback', a
   await expect(page.locator('.artwork path')).toHaveCount(0);
   await expect.poll(async () => (await readSceneEvents(page)).filter(event =>
     event.command === 'clear' && event.meshCount === 0).length).toBe(1);
-  expect((await readSceneEvents(page)).find(event =>
-    event.command === 'clear' && event.meshCount === 0)).toMatchObject({
-    backgroundAttached: false,
-    layerIds: [],
-  });
+  const cleared = (await readSceneEvents(page)).find(event =>
+    event.command === 'clear' && event.meshCount === 0)!;
+  expectStaticBackground(cleared);
+  expect(cleared.layerIds).toEqual([]);
+  expect(cleared.meshes).toEqual([]);
   await expect.poll(async () => (await readSceneEvents(page)).filter(event =>
     event.command === 'draw' && event.layerIds.join(',') === 'solar-a,solar-b').length).toBeGreaterThan(0);
-  expect((await readSceneEvents(page)).find(event =>
-    event.command === 'draw' && event.layerIds.join(',') === 'solar-a,solar-b')).toMatchObject({
-    backgroundAttached: false,
-    meshCount: 2,
-  });
+  expectCompleteMeshes((await readSceneEvents(page)).find(event =>
+    event.command === 'draw' && event.layerIds.join(',') === 'solar-a,solar-b')!, ['solar-a', 'solar-b']);
   await expect(canvas).toBeVisible();
 
   // Speed 30 for seven seconds reaches the same breathing phase as speed 5 for
@@ -678,7 +709,8 @@ test('hides stale GPU artwork while switching presets during motion playback', a
   expect((await readSceneEvents(page)).filter(event =>
     event.command === 'draw' && event.layerIds.join(',') === 'solar-a,solar-b').length).toBeGreaterThan(0);
   expect((await readSceneEvents(page)).filter(event =>
-    event.command === 'draw' && event.backgroundAttached).length).toBe(0);
+    event.command === 'draw' && event.backgroundPose.rotation === 0 && event.backgroundPose.twist === 0).length)
+    .toBeGreaterThan(0);
   await expect(canvas).toBeVisible();
 
   await page.locator('.motion-buttons').getByRole('button', { name: 'Pause', exact: true }).click();
@@ -688,11 +720,8 @@ test('hides stale GPU artwork while switching presets during motion playback', a
     event.command === 'clear' && event.meshCount === 0).length).toBe(2);
   await expect.poll(async () => (await readSceneEvents(page)).filter(event =>
     event.command === 'draw' && event.layerIds.join(',') === 'nocturne-a,nocturne-b').length).toBeGreaterThan(0);
-  expect((await readSceneEvents(page)).find(event =>
-    event.command === 'draw' && event.layerIds.join(',') === 'nocturne-a,nocturne-b')).toMatchObject({
-    backgroundAttached: false,
-    meshCount: 2,
-  });
+  expectCompleteMeshes((await readSceneEvents(page)).find(event =>
+    event.command === 'draw' && event.layerIds.join(',') === 'nocturne-a,nocturne-b')!, ['nocturne-a', 'nocturne-b']);
   await expect(canvas).toBeVisible();
 });
 
@@ -716,7 +745,7 @@ test('imports a project through a verified GPU clear and redraw', async ({ page 
     event.command === 'draw' && event.layerIds.join(',') === 'solar-a,solar-b').length).toBeGreaterThan(0);
   const draw = (await readSceneEvents(page)).find(event =>
     event.command === 'draw' && event.layerIds.join(',') === 'solar-a,solar-b');
-  expect(draw).toMatchObject({ backgroundAttached: false, meshCount: 2 });
+  expectCompleteMeshes(draw!, ['solar-a', 'solar-b']);
 });
 
 test('attaches the GPU background rectangle only for opaque exports', async ({ page }) => {
@@ -732,8 +761,119 @@ test('attaches the GPU background rectangle only for opaque exports', async ({ p
   expect(file.suggestedFilename()).toMatch(/\.png$/);
   await expect.poll(async () => (await readSceneEvents(page)).filter(event =>
     event.command === 'export' && event.backgroundAttached && event.meshCount === 2).length).toBe(1);
-  expect((await readSceneEvents(page)).filter(event =>
-    event.command === 'draw' && event.backgroundAttached)).toEqual([]);
+  expect((await readSceneEvents(page)).filter(event => event.command === 'draw').every(event =>
+    event.backgroundAttached && event.backgroundPose.rotation === 0 && event.backgroundPose.twist === 0)).toBe(true);
+});
+
+test('draws and verifies every preset mesh in the GPU worker', async ({ page }) => {
+  await instrumentPixiSceneState(page);
+  await page.goto('/');
+  await page.locator('.artwork path').first().waitFor();
+  const canvas = page.locator('.artwork-gpu');
+  for (const preset of PRESETS) {
+    await page.getByRole('button', { name: `Load ${preset.project.name} preset`, exact: true }).click();
+    await expect(page.getByLabel('Project name')).toHaveValue(preset.project.name);
+    await playAnimation(page);
+    await canvas.waitFor({ state: 'visible' });
+    const expectedIds = preset.project.layers.map(layer => layer.id);
+    await expect.poll(async () => (await readSceneEvents(page)).filter(event =>
+      event.command === 'draw' && event.layerIds.join(',') === expectedIds.join(',')).length).toBeGreaterThan(0);
+    const draw = (await readSceneEvents(page)).find(event =>
+      event.command === 'draw' && event.layerIds.join(',') === expectedIds.join(','))!;
+    expectCompleteMeshes(draw, expectedIds);
+  }
+});
+
+test('keeps the GPU canvas free of interfering DOM overlays', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('.artwork path').first().waitFor();
+  await playAnimation(page);
+  const canvas = page.locator('.artwork-gpu');
+  await canvas.waitFor({ state: 'visible' });
+  const state = await page.evaluate(() => {
+    const host = document.querySelector('.artboard-host')!;
+    const canvas = document.querySelector('.artwork-gpu') as HTMLCanvasElement;
+    const surface = document.querySelector('.artwork-surface') as HTMLElement;
+    const vector = document.querySelector('.artwork') as SVGSVGElement;
+    const hostBounds = host.getBoundingClientRect(), canvasBounds = canvas.getBoundingClientRect();
+    const hit = document.elementFromPoint(
+      hostBounds.left + hostBounds.width / 2,
+      hostBounds.top + hostBounds.height / 2,
+    );
+    return {
+      liveRectCount: host.querySelectorAll('.artwork rect').length,
+      guideCount: host.querySelectorAll('.artboard-guide,.export-frame-guide').length,
+      canvasPointerEvents: getComputedStyle(canvas).pointerEvents,
+      surfacePointerEvents: getComputedStyle(surface).pointerEvents,
+      surfaceBackground: getComputedStyle(surface).backgroundColor,
+      vectorDisplay: getComputedStyle(vector).display,
+      hitClass: hit instanceof Element ? hit.className : '',
+      hitIsHost: hit === host,
+      sameBounds: Math.abs(hostBounds.width - canvasBounds.width) < 1
+        && Math.abs(hostBounds.height - canvasBounds.height) < 1,
+    };
+  });
+  expect(state).toEqual({
+    liveRectCount: 0,
+    guideCount: 0,
+    canvasPointerEvents: 'none',
+    surfacePointerEvents: 'none',
+    surfaceBackground: 'rgba(0, 0, 0, 0)',
+    vectorDisplay: 'none',
+    hitClass: 'artboard-host',
+    hitIsHost: true,
+    sameBounds: true,
+  });
+});
+
+test('keeps a static opaque GPU background during long motion', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('.artwork path').first().waitFor();
+  const openControls = page.getByRole('button', { name: 'Open controls', exact: true });
+  if (await openControls.isVisible() && await openControls.getAttribute('inert') === null) await openControls.click();
+  await page.addStyleTag({ content: '.stage{background:#ff00ff !important}' });
+  await page.getByRole('button', { name: 'Motion', exact: true }).click();
+  await page.getByRole('slider', { name: 'Motion speed', exact: true }).evaluate((element: HTMLInputElement, value: string) => {
+    element.value = value;
+    element.dispatchEvent(new Event('input', { bubbles: true }));
+    element.dispatchEvent(new Event('change', { bubbles: true }));
+  }, '30');
+  await page.locator('.motion-buttons').getByRole('button', { name: 'Play animation', exact: true }).click();
+  const canvas = page.locator('.artwork-gpu');
+  await canvas.waitFor({ state: 'visible' });
+  await page.waitForTimeout(7000);
+  const screenshot = (await canvas.screenshot()).toString('base64');
+  const samples = await page.evaluate(async base64 => {
+    const image = new Image();
+    image.src = `data:image/png;base64,${base64}`;
+    await image.decode();
+    const output = document.createElement('canvas');
+    output.width = image.width; output.height = image.height;
+    const context = output.getContext('2d')!;
+    context.drawImage(image, 0, 0);
+    const host = document.querySelector('.artboard-host')!.getBoundingClientRect();
+    const side = Math.min(host.width - 32, host.height - 28);
+    const left = (host.width - side) / 2, top = (host.height - side) / 2;
+    const scale = image.width / host.width;
+    const points = [
+      [left + side * 0.08, top + side * 0.08],
+      [left + side * 0.5, top + side * 0.08],
+      [left + side * 0.92, top + side * 0.08],
+      [left + side * 0.08, top + side * 0.5],
+      [left + side * 0.92, top + side * 0.5],
+      [left + side * 0.08, top + side * 0.92],
+      [left + side * 0.5, top + side * 0.92],
+      [left + side * 0.92, top + side * 0.92],
+    ];
+    return points.map(([x, y]) => Array.from(context.getImageData(
+      Math.round(x * scale), Math.round(y * scale), 1, 1,
+    ).data));
+  }, screenshot);
+  expect(samples.length).toBe(8);
+  for (const [red, green, blue, alpha] of samples) {
+    expect(alpha).toBe(255);
+    expect(Math.abs(red - 255) + Math.abs(green - 0) + Math.abs(blue - 255)).toBeGreaterThan(24);
+  }
 });
 
 test('pans an in-flight animation at 400% and discards obsolete frames on zoom and pause', async ({ page }) => {

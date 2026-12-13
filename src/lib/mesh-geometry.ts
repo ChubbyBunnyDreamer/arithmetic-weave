@@ -1,3 +1,4 @@
+import earcut from 'earcut';
 type RGB = [number, number, number];
 export type MeshData = {
   positions: Float32Array;
@@ -149,13 +150,16 @@ export class MeshPath {
   }
 
   emit(writer: MeshWriter, color: RGB, width: number, order: number) {
-    for (let subpath = 0; subpath < this.path.starts.length; subpath++) {
-      const count = this.path.counts[subpath];
-      if (count < 2) continue;
-      if (width > 0) strokeSubpath(writer, this.path.points, this.path.starts[subpath], count,
-        this.path.closed[subpath], color, order, width * this.unit);
-      else fillSubpath(writer, this.path.points, this.path.starts[subpath], count, color, order);
+    if (width > 0) {
+      for (let subpath = 0; subpath < this.path.starts.length; subpath++) {
+        const count = this.path.counts[subpath];
+        if (count < 2) continue;
+        strokeSubpath(writer, this.path.points, this.path.starts[subpath], count,
+          this.path.closed[subpath], color, order, width * this.unit);
+      }
+      return;
     }
+    fillRings(writer, this.path, color, order);
   }
 }
 
@@ -206,28 +210,86 @@ function strokeSubpath(writer: MeshWriter, points: Float32Array, start: number, 
   }
 }
 
-function fillSubpath(writer: MeshWriter, points: Float32Array, start: number, count: number,
-  color: RGB, order: number) {
-  if (count < 3) return;
-  if (count === 4) {
-    const a = writer.vertex(points[start * 2], points[start * 2 + 1], color, order);
-    const b = writer.vertex(points[(start + 1) * 2], points[(start + 1) * 2 + 1], color, order);
-    const c = writer.vertex(points[(start + 2) * 2], points[(start + 2) * 2 + 1], color, order);
-    const d = writer.vertex(points[(start + 3) * 2], points[(start + 3) * 2 + 1], color, order);
-    writer.triangle(a, b, c);
-    writer.triangle(a, c, d);
-    return;
+type FillRing = {
+  points: number[];
+  bounds: { left: number; top: number; right: number; bottom: number };
+  area: number;
+  parent: FillRing | null;
+  depth: number;
+};
+
+function pointInPolygon(points: number[], x: number, y: number) {
+  let inside = false;
+  for (let i = 0, j = points.length / 2 - 1; i < points.length / 2; j = i++) {
+    const xi = points[i * 2], yi = points[i * 2 + 1];
+    const xj = points[j * 2], yj = points[j * 2 + 1];
+    if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
   }
-  const center = writer.vertex(
-    (points[start * 2] + points[(start + 1) * 2] + points[(start + 2) * 2]) / 3,
-    (points[start * 2 + 1] + points[(start + 1) * 2 + 1] + points[(start + 2) * 2 + 1]) / 3,
-    color, order);
-  const first = writer.vertex(points[start * 2], points[start * 2 + 1], color, order);
-  let previous = first;
-  for (let i = 1; i < count; i++) {
-    const current = i + 1 === count ? first : writer.vertex(points[(start + i) * 2], points[(start + i) * 2 + 1], color, order);
-    writer.triangle(center, previous, current);
-    previous = current;
+  return inside;
+}
+
+function ringContains(outer: FillRing, inner: FillRing) {
+  const bounds = outer.bounds, point = inner.points;
+  if (point[0] < bounds.left || point[0] > bounds.right || point[1] < bounds.top || point[1] > bounds.bottom) return false;
+  return pointInPolygon(outer.points, point[0], point[1]);
+}
+
+function fillRings(writer: MeshWriter, path: FlatPath, color: RGB, order: number) {
+  const rings: FillRing[] = [];
+  for (let subpath = 0; subpath < path.starts.length; subpath++) {
+    const start = path.starts[subpath], count = path.counts[subpath];
+    if (count < 3) continue;
+    const points: number[] = [];
+    let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity, area = 0;
+    for (let index = 0; index < count; index++) {
+      const x = path.points[(start + index) * 2], y = path.points[(start + index) * 2 + 1];
+      if (index && Math.abs(x - points[0]) < 1e-9 && Math.abs(y - points[1]) < 1e-9
+        && Math.hypot(x - points[(points.length - 2)], y - points[points.length - 1]) < 1e-9) continue;
+      points.push(x, y);
+      left = Math.min(left, x); top = Math.min(top, y);
+      right = Math.max(right, x); bottom = Math.max(bottom, y);
+      if (index) {
+        const previousX = points[(points.length - 4)] ?? x, previousY = points[points.length - 3] ?? y;
+        area += (previousX * y - x * previousY) / 2;
+      }
+    }
+    if (points.length < 6) continue;
+    const firstX = points[0], firstY = points[1];
+    const lastX = points[points.length - 2], lastY = points[points.length - 1];
+    area += (lastX * firstY - firstX * lastY) / 2;
+    rings.push({ points, bounds: { left, top, right, bottom }, area: Math.abs(area), parent: null, depth: 0 });
+  }
+  if (!rings.length) return;
+
+  // Classify even-odd rings. Depth-zero rings are separate filled polygons;
+  // odd-depth rings are holes in their immediate parent. This preserves mosaic
+  // tiles as independent polygons while also triangulating true SVG holes.
+  const sorted = [...rings].sort((a, b) => b.area - a.area);
+  for (const ring of sorted) {
+    for (const candidate of sorted) {
+      if (candidate === ring || candidate.area <= ring.area || !ringContains(candidate, ring)) continue;
+      if (!ring.parent || candidate.area < ring.parent.area) ring.parent = candidate;
+    }
+    ring.depth = ring.parent ? ring.parent.depth + 1 : 0;
+  }
+
+  for (const outer of rings.filter(ring => ring.depth % 2 === 0)) {
+    const holes = rings.filter(ring => ring.parent === outer);
+    const vertices: number[] = [];
+    const holeIndices: number[] = [];
+    for (const ring of [outer, ...holes]) {
+      if (vertices.length) holeIndices.push(vertices.length / 2);
+      vertices.push(...ring.points);
+    }
+    const triangles = earcut(vertices, holeIndices, 2);
+    if (!triangles.length) continue;
+    const indices = vertices.reduce<number[]>((mapped, _, index) => {
+      if (index % 2 === 0) mapped.push(writer.vertex(vertices[index], vertices[index + 1], color, order));
+      return mapped;
+    }, []);
+    for (let index = 0; index < triangles.length; index += 3) {
+      writer.triangle(indices[triangles[index]], indices[triangles[index + 1]], indices[triangles[index + 2]]);
+    }
   }
 }
 

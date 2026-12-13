@@ -34,5 +34,5 @@ export default memo(function PresetThumbnail({ project, paused = false }: { proj
     const timer = window.setTimeout(render, 150);
     return () => { cancelled = true; clearTimeout(timer); if (drawing) renderer?.cancel(); };
   }, [visible, project, paused]);
-  return <svg ref={host} xmlns="http://www.w3.org/2000/svg" viewBox="0 0 260 180" aria-hidden="true" style={{ isolation: 'isolate' }}><VectorArtwork scene={scene} background={project.background} width={260} height={180} /></svg>;
+  return <svg ref={host} xmlns="http://www.w3.org/2000/svg" viewBox="0 0 260 180" aria-hidden="true" style={{ isolation: 'isolate', background: project.background }}><VectorArtwork scene={scene} width={260} height={180} /></svg>;
 });
