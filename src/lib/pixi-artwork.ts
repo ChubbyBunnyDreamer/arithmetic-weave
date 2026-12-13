@@ -84,9 +84,11 @@ export class PixiArtwork {
   }
 
   clear() {
-    for (const mesh of this.meshById.values()) mesh.destroy({ children: true });
-    this.meshById.clear();
+    // Detach, but do not destroy, the previous meshes. Pixi can otherwise leave
+    // a render graph in a state where later meshes never appear in some
+    // browsers. The detached meshes and their map entries are garbage-collected.
     this.layers.removeChildren();
+    this.meshById.clear();
     this.shader.setCreationProgress(1);
     this.hasScene = false;
     this.app.render();

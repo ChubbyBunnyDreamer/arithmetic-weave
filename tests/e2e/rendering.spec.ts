@@ -616,6 +616,14 @@ test('hides stale GPU artwork while switching presets during motion playback', a
   await expect(page.getByLabel('Project name')).toHaveValue('Solar bloom');
   await expect(page.locator('html')).toHaveAttribute('data-draw-layer-ids', 'solar-a,solar-b');
   await expect(canvas).toBeVisible();
+
+  // A second transition proves that clearing the first animation does not leave
+  // the GPU render graph permanently blank.
+  await page.locator('.motion-buttons').getByRole('button', { name: 'Pause', exact: true }).click();
+  await page.waitForTimeout(500);
+  await page.getByRole('button', { name: 'Load Orchid nocturne preset', exact: true }).click();
+  await expect(page.locator('html')).toHaveAttribute('data-draw-layer-ids', 'nocturne-a,nocturne-b');
+  await expect(canvas).toBeVisible();
 });
 
 test('pans an in-flight animation at 400% and discards obsolete frames on zoom and pause', async ({ page }) => {
