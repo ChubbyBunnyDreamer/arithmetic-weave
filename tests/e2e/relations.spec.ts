@@ -4,6 +4,16 @@ import { createSource, createTransform } from '../../src/lib/model';
 import { readFileSync } from 'node:fs';
 const legacy = JSON.parse(readFileSync(new URL('../fixtures/legacy-project.json', import.meta.url), 'utf8'));
 
+async function disableWebGL(page: Page) {
+  await page.addInitScript(() => {
+    const getContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (type, ...args) {
+      if (type === 'webgl2') return null;
+      return Reflect.apply(getContext, this, [type, ...args]);
+    };
+  });
+}
+
 async function start(page: Page) { await page.goto('/'); await expect(page.locator('.artwork path').first()).toBeAttached(); }
 async function controls(page: Page, open = true) {
   const button = open ? page.getByRole('button', { name: 'Open controls', exact: true }) : page.locator('.close-controls');
@@ -196,6 +206,7 @@ test('migrates legacy saves and manages more than 24 personal presets', async ({
 });
 
 test('a rule changes the pattern over time even when global motion is disabled', async ({ page }) => {
+  await disableWebGL(page);
   const p = freshPreset(6); p.motion.rotate = false; p.motion.twist = false;
   await start(page); await page.getByLabel('Open project file').setInputFiles({ name: 'animated.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(p)) });
   await expect(page.getByLabel('Project name')).toHaveValue('Living interference');
@@ -226,6 +237,7 @@ test('a rule changes the pattern over time even when global motion is disabled',
 });
 
 test('edits an automaton, holds the final generation, and restarts or reseeds the grid', async ({ page }) => {
+  await disableWebGL(page);
   await start(page);
   await page.getByRole('button', { name: 'Load Pascal Mosaic preset', exact: true }).click();
   const path = page.locator('.artwork [data-layer="pascal-mosaic-a"] path').first();
@@ -287,6 +299,7 @@ test('edits an automaton, holds the final generation, and restarts or reseeds th
 });
 
 test('captures the presented automaton generation in SVG, PNG, and the project file', async ({ page }) => {
+  await disableWebGL(page);
   await start(page);
   await page.getByRole('button', { name: 'Load Crosswind Contours preset', exact: true }).click();
   const path = page.locator('.artwork [data-layer="crosswind-a"] path').first();
