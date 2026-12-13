@@ -1,0 +1,31 @@
+import { describe, expect, it } from 'vitest';
+import { buildGeometry } from '../src/lib/render';
+import { buildMeshData, rectangleMeshData } from '../src/lib/mesh-geometry';
+import { freshPreset } from '../src/lib/presets';
+
+describe('GPU mesh batching', () => {
+  it('converts every rendered path into one finite, indexed vertex bundle per layer', async () => {
+    const project = freshPreset(3);
+    for (const layer of project.layers) layer.detail = 20;
+    const scene = await buildGeometry(project, { time: 1.25, quality: 1 }, { checkpoint: async () => {} });
+    const meshes = buildMeshData(scene, 1000, 750);
+    expect(meshes).toHaveLength(scene.layers.length);
+    for (const mesh of meshes) {
+      const vertexCount = mesh.positions.length / 2;
+      expect(vertexCount).toBeGreaterThan(0);
+      expect(mesh.colors).toHaveLength(vertexCount * 4);
+      expect(mesh.orders).toHaveLength(vertexCount);
+      expect(mesh.indices.length % 3).toBe(0);
+      for (const value of mesh.positions) expect(Number.isFinite(value)).toBe(true);
+      for (const index of mesh.indices) expect(index).toBeLessThan(vertexCount);
+      for (let i = 1; i < mesh.orders.length; i++) expect(mesh.orders[i]).toBeGreaterThanOrEqual(mesh.orders[i - 1]);
+    }
+  });
+
+  it('creates a reusable opaque background quad', () => {
+    const mesh = rectangleMeshData('#123456', 320, 240);
+    expect(mesh.positions).toEqual(new Float32Array([0, 0, 320, 0, 320, 240, 0, 240]));
+    expect(Array.from(mesh.indices)).toEqual([0, 1, 2, 0, 2, 3]);
+    expect(mesh.colors.subarray(0, 4)).toEqual(new Float32Array([0x12 / 255, 0x34 / 255, 0x56 / 255, 1]));
+  });
+});

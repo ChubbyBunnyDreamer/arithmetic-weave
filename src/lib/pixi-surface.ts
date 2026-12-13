@@ -5,7 +5,7 @@ type Camera = Omit<FrameViewport, 'density'>;
 
 export class PixiSurface {
   private readonly worker = new Worker(new URL('../pixi.worker.ts', import.meta.url), { type: 'module' });
-  private readonly pending = new Map<number, { resolve: () => void; reject: (error: Error) => void }>();
+  private readonly pending = new Map<number, { resolve: (value: PixiReply) => void; reject: (error: Error) => void }>();
   private nextId = 0;
   private disposed = false;
   private redraw = false;
@@ -22,18 +22,27 @@ export class PixiSurface {
       const task = this.pending.get(data.id);
       this.pending.delete(data.id);
       if (data.error) task?.reject(new Error(data.error));
-      else task?.resolve();
+      else task?.resolve(data);
     };
     this.worker.onerror = event => { event.preventDefault(); this.onFailure(); };
   }
 
-  init() {
+  init(preserveDrawingBuffer = false) {
     const canvas = this.canvas.transferControlToOffscreen();
-    return this.send({ type: 'init', canvas }, [canvas]);
+    return this.send({ type: 'init', canvas, preserveDrawingBuffer }, [canvas]);
   }
 
-  setCamera(camera: Camera) {
-    this.camera = { ...camera, density: devicePixelRatio };
+  async exportPng(scene: GeometryScene, width: number, height: number, background: string, transparent = false) {
+    if (!this.camera) this.setCamera({ width, height, artWidth: width, artHeight: height, scale: 1, x: 0, y: 0 });
+    const reply = await this.send({ type: 'export', scene, width, height, background, transparent,
+      camera: { ...this.camera, width, height, artWidth: width, artHeight: height, scale: 1, x: 0, y: 0, density: 1 },
+      rotation: 0, twist: 0 }, scene.layers.flatMap(layer => layer.paths.map(path => path.commands.buffer)));
+    if (!reply.blob) throw new Error('The GPU PNG export returned no image.');
+    return reply.blob;
+  }
+
+  setCamera(camera: Camera, resolutionScale = 1) {
+    this.camera = { ...camera, density: (devicePixelRatio || 1) * Math.max(0.5, Math.min(1, resolutionScale)) };
     this.redraw = true;
     this.flushView();
   }
@@ -97,7 +106,7 @@ export class PixiSurface {
   }
 
   private send(command: PixiCommand, transfer: Transferable[] = []) {
-    return new Promise<void>((resolve, reject) => {
+    return new Promise<PixiReply>((resolve, reject) => {
       const id = ++this.nextId;
       if (this.disposed) { reject(new DOMException('Rendering stopped.', 'AbortError')); return; }
       this.pending.set(id, { resolve, reject });

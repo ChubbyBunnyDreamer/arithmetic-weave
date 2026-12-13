@@ -1,6 +1,7 @@
 import type { FrameRequest, GeometryRequest, RenderRequest, RenderResponse } from '../render.worker';
 import { buildScene, type FrameViewport, type VectorScene } from './render';
 import { svgDocument, rasterizeSVG } from './svg';
+import { renderPngWithPixi } from './gpu-export';
 const abort = () => new DOMException('Render cancelled', 'AbortError');
 type PendingRender = {
   request: RenderRequest | FrameRequest | GeometryRequest;
@@ -43,10 +44,19 @@ export class Renderer {
       };
     } catch { this.worker = null; }
   }
-  render(request: Omit<RenderRequest, 'id'>, progress?: (message: string) => void): Promise<RenderResponse> {
+  async render(request: Omit<RenderRequest, 'id'>, progress?: (message: string) => void): Promise<RenderResponse> {
     this.cancel();
     const full = { ...request, id: ++this.nextId };
     if (!this.worker) return this.fallback(full, progress);
+    if (request.type === 'export') {
+      progress?.('Building full-detail GPU geometry…');
+      const geometry = await this.drawGeometry(request.project, request.time, 1);
+      if (geometry) {
+        progress?.('Rendering PNG on the GPU…');
+        const blob = await renderPngWithPixi(geometry, request.project, request.width, request.height, request.transparent === true);
+        if (blob) return { id: full.id, blob };
+      }
+    }
     return this.request(full, progress);
   }
   async drawFrame(project: RenderRequest['project'], viewport: FrameViewport, time: number, acceptsFrame?: () => boolean) {

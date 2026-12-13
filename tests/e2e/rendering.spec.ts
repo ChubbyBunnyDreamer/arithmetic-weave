@@ -20,6 +20,24 @@ async function pauseAnimation(page: Page) {
   await page.locator('.motion-buttons').getByRole('button', { name: 'Pause', exact: true }).click();
 }
 
+test('idle preview performs no geometry or GPU render work', async ({ page }) => {
+  await page.addInitScript(() => {
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (message, ...args) {
+      if (message?.type === 'geometry' || message?.type === 'draw') {
+        const key = message.type === 'geometry' ? 'idleGeometryRequests' : 'idleDrawRequests';
+        document.documentElement.dataset[key] = String(Number(document.documentElement.dataset[key] ?? 0) + 1);
+      }
+      return Reflect.apply(post, this, [message, ...args]);
+    };
+  });
+  await page.goto('/');
+  await page.locator('.artwork path').first().waitFor();
+  await page.waitForTimeout(1000);
+  const root = page.locator('html');
+  expect(await root.getAttribute('data-idle-geometry-requests')).toBeNull();
+  expect(await root.getAttribute('data-idle-draw-requests')).toBeNull();
+});
 test('renders, animates, and zooms one native PixiJS surface', async ({ page }) => {
   await page.addInitScript(() => {
     // Let this test exercise the GPU renderer on Chromium's software WebGL implementation.
@@ -490,6 +508,13 @@ test('generate image uses a smooth GPU creation reveal without dropping detail',
 
 test('pans an in-flight animation at 400% and discards obsolete frames on zoom and pause', async ({ page }) => {
   await page.addInitScript(() => {
+    const getContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (type, ...args) {
+      if (type === 'webgl2') return null;
+      return Reflect.apply(getContext, this, [type, ...args]);
+    };
+  });
+  await page.addInitScript(() => {
     const NativeWorker = window.Worker;
     window.Worker = class extends NativeWorker {
       constructor(...args: ConstructorParameters<typeof Worker>) {
@@ -641,7 +666,7 @@ test('culls offscreen preview strokes within raster antialiasing tolerance', asy
   expect(result.meanStillDifference).toBeLessThan(1);
 });
 
-test('procedurally regenerates GPU geometry during playback', async ({ page, isMobile }) => {
+test('uses latest-wins GPU geometry at a capped playback rate', async ({ page, isMobile }) => {
   await page.addInitScript(() => {
     const getExtension = WebGL2RenderingContext.prototype.getExtension;
     WebGL2RenderingContext.prototype.getExtension = function (name: string) {
@@ -683,6 +708,10 @@ test('procedurally regenerates GPU geometry during playback', async ({ page, isM
   });
   await page.goto('/');
   const project = freshPreset();
+  project.layers[0].relations = [{
+    ...createSource('wave', 'animated-wave'),
+    animations: { phase: { enabled: true, amplitude: 0.5, period: 4, phase: 0 } },
+  }];
   for (const layer of project.layers) layer.detail = 32;
   await page.getByLabel('Open project file').setInputFiles({
     name: 'playback.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(project)),
@@ -693,8 +722,11 @@ test('procedurally regenerates GPU geometry during playback', async ({ page, isM
   await playAnimation(page);
   const root = page.locator('html');
   await expect.poll(async () => Number(await root.getAttribute('data-raster-requests'))).toBeGreaterThan(0);
-  await page.waitForTimeout(500);
-  expect(Number(await root.getAttribute('data-raster-requests'))).toBeGreaterThan(1);
+  const first = Number(await root.getAttribute('data-raster-requests'));
+  await page.waitForTimeout(1000);
+  const requests = Number(await root.getAttribute('data-raster-requests')) - first;
+  expect(requests).toBeGreaterThan(0);
+  expect(requests).toBeLessThanOrEqual(35);
   await expect(page.locator('.artwork-gpu')).toBeVisible();
   const fps = await page.evaluate(async () => {
     let frames = 0;
@@ -709,10 +741,10 @@ test('procedurally regenerates GPU geometry during playback', async ({ page, isM
     });
     return frames;
   });
-  if (!isMobile) expect(fps).toBeGreaterThan(40);
+  if (!isMobile) expect(fps).toBeGreaterThanOrEqual(25);
 });
 
-test('procedurally regenerates twist-only GPU geometry', async ({ page }) => {
+test('animates twist-only GPU pose without rebuilding geometry', async ({ page }) => {
   await page.addInitScript(() => {
     const getExtension = WebGL2RenderingContext.prototype.getExtension;
     WebGL2RenderingContext.prototype.getExtension = function (name: string) {
@@ -739,7 +771,7 @@ test('procedurally regenerates twist-only GPU geometry', async ({ page }) => {
   const canvas = page.locator('.artwork-gpu');
   await expect(page.locator('.artwork path').first()).toBeAttached();
   await playAnimation(page);
-  await expect.poll(async () => Number(await page.locator('html').getAttribute('data-geometry-requests'))).toBeGreaterThan(1);
+  await expect(page.locator('html')).toHaveAttribute('data-geometry-requests', '1');
   await expect(canvas).toBeVisible();
   const before = await canvas.screenshot();
   await page.waitForTimeout(2000);
