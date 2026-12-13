@@ -29,15 +29,15 @@ void main() {
 }
 `;
 
-const meshFragment = `
+export const meshFragment = `
 in vec4 vColor;
 in float vOrder;
 
 out vec4 finalColor;
 
+// Firefox rejects a linked program when an unused vertex uniform is declared
+// again in the fragment stage. Pose transforms are vertex-only.
 uniform float uCreationProgress;
-uniform float uPoseRotation;
-uniform float uPoseTwist;
 
 void main() {
   float local = clamp((uCreationProgress - vOrder) / 0.25, 0.0, 1.0);

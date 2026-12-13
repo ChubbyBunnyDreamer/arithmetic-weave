@@ -3,7 +3,7 @@ import { buildMeshScene } from '../src/lib/render';
 import { immediate } from '../src/lib/pipeline';
 import { rectangleMeshData } from '../src/lib/mesh-geometry';
 import { GpuProgram } from 'pixi.js';
-import { meshWgsl } from '../src/lib/pixi-mesh';
+import { meshFragment, meshWgsl } from '../src/lib/pixi-mesh';
 import { freshPreset } from '../src/lib/presets';
 
 describe('GPU mesh batching', () => {
@@ -31,6 +31,12 @@ it('provides a WebGPU program with the creation uniform in bind group 2', () => 
       fragment: { source: meshWgsl, entryPoint: 'mainFragment' },
     });
     expect(program.layout[2]?.creationUniforms).toBe(0);
+  });
+
+  it('keeps pose uniforms out of the WebGL fragment stage for Firefox', () => {
+    expect(meshFragment).toContain('uniform float uCreationProgress;');
+    expect(meshFragment).not.toContain('uPoseRotation');
+    expect(meshFragment).not.toContain('uPoseTwist');
   });
 
   it('creates a reusable opaque background quad', () => {
