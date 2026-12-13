@@ -4,6 +4,12 @@ import type { FrameViewport, MeshScene } from './render';
 import { ArtworkMesh, ArtworkShader } from './pixi-mesh';
 import { meshCurveTolerance, rectangleMeshData } from './mesh-geometry';
 
+export type PixiSceneState = {
+  backgroundAttached: boolean;
+  meshCount: number;
+  layerIds: string[];
+};
+
 export class PixiArtwork {
   private readonly artwork = new Container();
   private readonly background: ArtworkMesh;
@@ -15,7 +21,7 @@ export class PixiArtwork {
 
   private constructor(private readonly app: Application, private readonly canvas: OffscreenCanvas) {
     this.background = new ArtworkMesh(rectangleMeshData('#000000', 1, 1), this.shader);
-    this.artwork.addChild(this.background, this.layers);
+    this.artwork.addChild(this.layers);
     this.app.stage.addChild(this.artwork);
   }
 
@@ -48,12 +54,14 @@ export class PixiArtwork {
   }
 
   draw(scene: MeshScene, width: number, height: number, background: string, creation = false, transparent = false,
-        backgroundVisible = true) {
-    // The editor stage already supplies the project background. Rendering it
-    // again in the GPU preview makes the background rectangle follow the motion
-    // pose and appear as an unwanted overlay. Exports still need the rectangle.
-    this.background.visible = backgroundVisible && !transparent;
-    if (!transparent) this.background.update(rectangleMeshData(background, width, height));
+        includeBackground = true): PixiSceneState {
+    // The editor stage already supplies the project background. Keep the export
+    // rectangle completely out of the preview render graph; merely hiding it
+    // still leaves a pose-transformed mesh in Pixi's scene.
+    if (includeBackground && !transparent) {
+      this.background.update(rectangleMeshData(background, width, height));
+      if (this.background.parent !== this.artwork) this.artwork.addChildAt(this.background, 0);
+    } else this.background.removeFromParent();
     const live = new Set<string>();
     for (let index = 0; index < scene.layers.length; index++) {
       const layer = scene.layers[index], meshData = layer.mesh;
@@ -85,17 +93,28 @@ export class PixiArtwork {
     this.shader.setCreationProgress(creation ? 0 : 1);
     this.app.render();
     this.hasScene = true;
+    return this.getSceneState();
   }
 
-  clear() {
+  clear(): PixiSceneState {
     // Detach, but do not destroy, the previous meshes. Pixi can otherwise leave
     // a render graph in a state where later meshes never appear in some
     // browsers. The detached meshes and their map entries are garbage-collected.
     this.layers.removeChildren();
     this.meshById.clear();
+    this.background.removeFromParent();
     this.shader.setCreationProgress(1);
     this.hasScene = false;
     this.app.render();
+    return this.getSceneState();
+  }
+
+  getSceneState(): PixiSceneState {
+    return {
+      backgroundAttached: this.background.parent !== null,
+      meshCount: this.meshById.size,
+      layerIds: Array.from(this.meshById.keys()),
+    };
   }
 
   finishCreation() {
@@ -109,7 +128,7 @@ export class PixiArtwork {
   }
 
   async exportPng(scene: MeshScene, width: number, height: number, background: string, transparent = false) {
-    this.draw(scene, width, height, background, false, transparent);
+    this.draw(scene, width, height, background, false, transparent, true);
     const gl = this.canvas.getContext('webgl2') as WebGL2RenderingContext | null;
     gl?.finish();
     return this.canvas.convertToBlob({ type: 'image/png' });

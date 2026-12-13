@@ -743,6 +743,7 @@ export default function Artboard({ project, creation, playing, editing, clock, p
         hideVector();
         setRendering(true);
         setProgress('Preparing the creation animation…');
+        gpu.clear();
         const geometry = await engine.drawGeometry(recipe, 0, 1);
         if (stopped) return;
         if (!geometry) { showVector(); disableGpu.current(); return; }

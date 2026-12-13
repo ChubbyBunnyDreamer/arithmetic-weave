@@ -30,6 +30,47 @@ async function pauseAnimation(page: Page) {
   await page.locator('.motion-buttons').getByRole('button', { name: 'Pause', exact: true }).click();
 }
 
+type PixiSceneEvent = {
+  command: 'clear' | 'draw' | 'export';
+  backgroundAttached: boolean;
+  meshCount: number;
+  layerIds: string[];
+};
+
+async function instrumentPixiSceneState(page: Page) {
+  await page.addInitScript(() => {
+    const NativeWorker = window.Worker;
+    window.Worker = class extends NativeWorker {
+      constructor(...args: ConstructorParameters<typeof Worker>) {
+        super(...args);
+        const commands = new Map<number, string>();
+        (this as any).__pixiCommands = commands;
+        this.addEventListener('message', event => {
+          const reply = event.data, command = commands.get(reply?.id);
+          if (!command || !reply?.sceneState) return;
+          const events = (window as any).__pixiSceneEvents ??= [];
+          events.push({ command, ...reply.sceneState });
+        });
+      }
+      postMessage(message: any, ...args: any[]) {
+        if (message?.id) (this as any).__pixiCommands.set(message.id, message.type);
+        if (message?.type === 'draw' && message.scene) {
+          document.documentElement.dataset.drawLayerIds =
+            message.scene.layers.map((layer: { id: string }) => layer.id).join(',');
+        }
+        if (message?.type === 'clear') {
+          document.documentElement.dataset.gpuClears =
+            String(Number(document.documentElement.dataset.gpuClears ?? 0) + 1);
+        }
+        return Reflect.apply(NativeWorker.prototype.postMessage, this, [message, ...args]);
+      }
+    };
+  });
+}
+
+const readSceneEvents = (page: Page) => page.evaluate<PixiSceneEvent[]>(
+  () => (window as any).__pixiSceneEvents ?? []);
+
 test('idle preview performs no geometry or GPU render work', async ({ page }) => {
   await page.addInitScript(() => {
     const post = Worker.prototype.postMessage;
@@ -122,7 +163,7 @@ test('renders, animates, and zooms one native PixiJS surface', async ({ page }) 
           String(Number(document.documentElement.dataset.viewRequests ?? 0) + 1);
       }
       if (message?.type === 'draw') {
-        document.documentElement.dataset.lastBackgroundVisible = String(message.backgroundVisible === true);
+        document.documentElement.dataset.lastBackgroundIncluded = String(message.includeBackground === true);
       }
       return Reflect.apply(post, this, [message, ...args]);
     };
@@ -167,7 +208,7 @@ test('renders, animates, and zooms one native PixiJS surface', async ({ page }) 
   expect(updatedCreationMessages).toBeGreaterThan(creationMessages);
   expect(updatedCreationMessages).toBeLessThanOrEqual(creationMessages + 60);
   expect(await root.getAttribute('data-bitmap-requests')).toBeNull();
-  await expect(root).toHaveAttribute('data-last-background-visible', 'false');
+  await expect(root).toHaveAttribute('data-last-background-included', 'false');
   await expect.poll(() => canvas.evaluate((surface: HTMLCanvasElement) => {
     return surface.width === Math.round(surface.clientWidth * devicePixelRatio)
       && surface.height === Math.round(surface.clientHeight * devicePixelRatio);
@@ -556,6 +597,20 @@ test('generate image draws the full-detail composition progressively', async ({ 
   expect(offsets).toHaveLength(detailCount);
 });
 
+test('generate image clears and redraws the actual GPU scene', async ({ page }) => {
+  await instrumentPixiSceneState(page);
+  await page.goto('/');
+  await page.locator('.artwork path').first().waitFor();
+  await page.getByRole('button', { name: 'Generate image', exact: true }).click();
+  const canvas = page.locator('.artwork-gpu');
+  await canvas.waitFor({ state: 'visible', timeout: 15000 });
+  await expect.poll(async () => (await readSceneEvents(page)).filter(event =>
+    event.command === 'clear' && event.meshCount === 0).length).toBeGreaterThan(0);
+  await expect.poll(async () => (await readSceneEvents(page)).filter(event =>
+    event.command === 'draw' && event.backgroundAttached === false && event.meshCount === 2).length).toBeGreaterThan(0);
+  expect((await readSceneEvents(page)).filter(event => event.backgroundAttached)).toEqual([]);
+});
+
 test('generate image uses a smooth GPU creation reveal without dropping detail', async ({ page }) => {
   await page.addInitScript(() => {
     // Exercise the PixiJS path even on Chromium's software WebGL implementation.
@@ -582,50 +637,103 @@ test('generate image uses a smooth GPU creation reveal without dropping detail',
 
 test('hides stale GPU artwork while switching presets during motion playback', async ({ page, isMobile }) => {
   test.skip(isMobile, 'The mobile transition is covered by the desktop GPU path.');
-  await page.addInitScript(() => {
-    const post = Worker.prototype.postMessage;
-    Worker.prototype.postMessage = function(message, ...args) {
-      if (message?.type === 'draw' && message.scene) {
-        document.documentElement.dataset.drawLayerIds =
-          message.scene.layers.map((layer: { id: string }) => layer.id).join(',');
-      }
-      if (message?.type === 'clear') {
-        document.documentElement.dataset.gpuClears =
-          String(Number(document.documentElement.dataset.gpuClears ?? 0) + 1);
-      }
-      return Reflect.apply(post, this, [message, ...args]);
-    };
-  });
+  await instrumentPixiSceneState(page);
   await page.goto('/');
   await page.locator('.artwork path').first().waitFor();
   await playAnimation(page);
   const canvas = page.locator('.artwork-gpu');
   await canvas.waitFor({ state: 'visible' });
-  await expect(page.locator('html')).toHaveAttribute('data-draw-layer-ids', 'verdant-a,verdant-b');
+  await expect.poll(async () => (await readSceneEvents(page)).filter(event =>
+    event.command === 'draw' && event.layerIds.join(',') === 'verdant-a,verdant-b').length).toBeGreaterThan(0);
 
   await page.getByRole('button', { name: 'Load Solar bloom preset', exact: true }).click();
   await expect(page.getByLabel('Project name')).toHaveValue('Solar bloom');
   await expect(canvas).toBeHidden();
   await expect(page.locator('.artwork path')).toHaveCount(0);
-  await expect(page.locator('html')).toHaveAttribute('data-draw-layer-ids', 'solar-a,solar-b');
+  await expect.poll(async () => (await readSceneEvents(page)).filter(event =>
+    event.command === 'clear' && event.meshCount === 0).length).toBe(1);
+  expect((await readSceneEvents(page)).find(event =>
+    event.command === 'clear' && event.meshCount === 0)).toMatchObject({
+    backgroundAttached: false,
+    layerIds: [],
+  });
+  await expect.poll(async () => (await readSceneEvents(page)).filter(event =>
+    event.command === 'draw' && event.layerIds.join(',') === 'solar-a,solar-b').length).toBeGreaterThan(0);
+  expect((await readSceneEvents(page)).find(event =>
+    event.command === 'draw' && event.layerIds.join(',') === 'solar-a,solar-b')).toMatchObject({
+    backgroundAttached: false,
+    meshCount: 2,
+  });
   await expect(canvas).toBeVisible();
 
-  // Reproduce the reported Motion-tab sequence: after switching, immediately
-  // start the selected preset's animation. It must use Solar's mesh, not the
-  // previous Verdant mesh retained by the GPU worker.
+  // Speed 30 for seven seconds reaches the same breathing phase as speed 5 for
+  // 42 seconds, covering the reported long-animation case without a slow test.
+  await page.getByRole('slider', { name: 'Motion speed', exact: true }).evaluate((element: HTMLInputElement, value: string) => {
+    element.value = value;
+    element.dispatchEvent(new Event('input', { bubbles: true }));
+    element.dispatchEvent(new Event('change', { bubbles: true }));
+  }, '30');
   await page.locator('.motion-buttons').getByRole('button', { name: 'Play animation', exact: true }).click();
-  await page.waitForTimeout(1000);
-  await expect(page.getByLabel('Project name')).toHaveValue('Solar bloom');
-  await expect(page.locator('html')).toHaveAttribute('data-draw-layer-ids', 'solar-a,solar-b');
+  await page.waitForTimeout(7000);
+  expect((await readSceneEvents(page)).filter(event =>
+    event.command === 'draw' && event.layerIds.join(',') === 'solar-a,solar-b').length).toBeGreaterThan(0);
+  expect((await readSceneEvents(page)).filter(event =>
+    event.command === 'draw' && event.backgroundAttached).length).toBe(0);
   await expect(canvas).toBeVisible();
 
-  // A second transition proves that clearing the first animation does not leave
-  // the GPU render graph permanently blank.
   await page.locator('.motion-buttons').getByRole('button', { name: 'Pause', exact: true }).click();
   await page.waitForTimeout(500);
   await page.getByRole('button', { name: 'Load Orchid nocturne preset', exact: true }).click();
-  await expect(page.locator('html')).toHaveAttribute('data-draw-layer-ids', 'nocturne-a,nocturne-b');
+  await expect.poll(async () => (await readSceneEvents(page)).filter(event =>
+    event.command === 'clear' && event.meshCount === 0).length).toBe(2);
+  await expect.poll(async () => (await readSceneEvents(page)).filter(event =>
+    event.command === 'draw' && event.layerIds.join(',') === 'nocturne-a,nocturne-b').length).toBeGreaterThan(0);
+  expect((await readSceneEvents(page)).find(event =>
+    event.command === 'draw' && event.layerIds.join(',') === 'nocturne-a,nocturne-b')).toMatchObject({
+    backgroundAttached: false,
+    meshCount: 2,
+  });
   await expect(canvas).toBeVisible();
+});
+
+test('imports a project through a verified GPU clear and redraw', async ({ page }) => {
+  await instrumentPixiSceneState(page);
+  await page.goto('/');
+  await page.locator('.artwork path').first().waitFor();
+  await playAnimation(page);
+  await page.locator('.artwork-gpu').waitFor({ state: 'visible' });
+  await expect.poll(async () => (await readSceneEvents(page)).filter(event =>
+    event.command === 'draw' && event.layerIds.join(',') === 'verdant-a,verdant-b').length).toBeGreaterThan(0);
+
+  const project = freshPreset(PRESETS.findIndex(preset => preset.id === 'solar'));
+  await page.getByLabel('Open project file').setInputFiles({
+    name: 'imported-solar.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(project)),
+  });
+  await expect(page.getByLabel('Project name')).toHaveValue('Solar bloom');
+  await expect.poll(async () => (await readSceneEvents(page)).filter(event =>
+    event.command === 'clear' && event.meshCount === 0).length).toBeGreaterThan(0);
+  await expect.poll(async () => (await readSceneEvents(page)).filter(event =>
+    event.command === 'draw' && event.layerIds.join(',') === 'solar-a,solar-b').length).toBeGreaterThan(0);
+  const draw = (await readSceneEvents(page)).find(event =>
+    event.command === 'draw' && event.layerIds.join(',') === 'solar-a,solar-b');
+  expect(draw).toMatchObject({ backgroundAttached: false, meshCount: 2 });
+});
+
+test('attaches the GPU background rectangle only for opaque exports', async ({ page }) => {
+  await instrumentPixiSceneState(page);
+  await page.goto('/');
+  await page.locator('.artwork path').first().waitFor();
+  await page.getByRole('button', { name: /Export/ }).click();
+  await page.getByLabel('Export format').selectOption('export');
+  await page.getByLabel('Resolution · longest side').selectOption('1024');
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download PNG', exact: true }).click();
+  const file = await download;
+  expect(file.suggestedFilename()).toMatch(/\.png$/);
+  await expect.poll(async () => (await readSceneEvents(page)).filter(event =>
+    event.command === 'export' && event.backgroundAttached && event.meshCount === 2).length).toBe(1);
+  expect((await readSceneEvents(page)).filter(event =>
+    event.command === 'draw' && event.backgroundAttached)).toEqual([]);
 });
 
 test('pans an in-flight animation at 400% and discards obsolete frames on zoom and pause', async ({ page }) => {
