@@ -496,6 +496,10 @@ export default function Artboard({ project, creation, playing, editing, playback
     const saved = settled.current?.recipe === recipe ? settled.current : null;
     if (!gpuPlayback && !rasterPlayback && saved?.time === poseTime && saved.quality === activeQuality) {
       setScene(saved.scene);
+      // Returning directly from the settled-scene cache must also restore the
+      // vector layer. A CPU animation can pause back onto this cache while its
+      // last bitmap is deliberately held, leaving the old vector display:none.
+      if (vectorSvg.current) vectorSvg.current.style.display = 'block';
       setShowFrame(false);
       setRendering(false);
       callbacks.current.onNotices?.(saved.scene.notices);
