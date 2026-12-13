@@ -58,7 +58,6 @@ export default function Artboard({ project, creation, playing, editing, clock, p
   const disableGpu = useRef(() => {});
   const gpuPose = useRef<{ recipe: Project; time: number; quality: number; cropped: boolean; empty: boolean; notices: Record<string, string> } | null>(null);
   const artwork = useRef<HTMLDivElement>(null);
-  const guide = useRef<SVGGElement>(null);
   const paintedCamera = useRef<Camera | null>(null);
   const requestCameraFrame = useRef<(() => void) | null>(null);
   const requestDisplayFrame = useRef<(() => void) | null>(null);
@@ -281,7 +280,6 @@ export default function Artboard({ project, creation, playing, editing, clock, p
     const ratio = view.zoom / (snapshotVisibleRef.current ? snapshotZoom.current : rasterZoomRef.current);
     if (artwork.current) artwork.current.style.transform =
       `translate3d(${view.x + (1 - ratio) * width / 2}px, ${view.y + (1 - ratio) * height / 2}px, 0) scale(${ratio})`;
-    guide.current?.setAttribute('transform', `translate(${viewport.x} ${viewport.y}) scale(${viewport.scale})`);
     activeCamera.current = { viewport, zoom: view.zoom };
     if (gpu && showGpu) {
       const base = gpuInteractionBase.current;
@@ -911,11 +909,6 @@ export default function Artboard({ project, creation, playing, editing, clock, p
           </g>
         </svg>
       </div>
-      <svg className="artboard-guide" aria-hidden="true" viewBox={`0 0 ${width} ${height}`} style={{ width, height }}>
-        <g ref={guide}>
-          <rect className="export-frame-guide" x={0} y={0} width={artWidth} height={artHeight} fill="none" stroke="#b9cba3" strokeOpacity={0.24} strokeWidth={1} strokeDasharray="5 5" vectorEffect="non-scaling-stroke" pointerEvents="none" />
-        </g>
-      </svg>
       {rendering && <div className="render-status" role="status"><span>{progress}</span><button className="button secondary" onClick={() => { cancelPreview.current(); setRendering(false); }}>Cancel render</button></div>}
       {!rendering && (showFrame || showGpu ? frameEmpty : scene?.empty) && <span className="empty-artwork">{containsAutomaton
         ? 'No marks at this generation. Try another generation or lower the cutout threshold.'

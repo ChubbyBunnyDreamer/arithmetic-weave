@@ -174,7 +174,7 @@ test('zooms at the wheel pointer and keeps zoom within the toolbar limits', asyn
   test.skip(isMobile, 'The mobile project exercises touch gestures.');
   await page.goto('/');
   await expect(page.locator('.artwork path').first()).toBeAttached();
-  const host = page.locator('.artboard-host'), frame = page.locator('.export-frame-guide');
+  const host = page.locator('.artboard-host'), frame = page.locator('.artwork-surface');
   const area = (await host.boundingBox())!, before = (await frame.boundingBox())!;
   const x = Math.round(area.x + area.width * 0.65), y = Math.round(area.y + area.height * 0.4);
   const originX = (x - before.x) / before.width, originY = (y - before.y) / before.height;
@@ -201,7 +201,7 @@ test('zooms at the wheel pointer and keeps zoom within the toolbar limits', asyn
 test('scrolls the studio with one finger and pans and zooms the artwork with two', async ({ page, isMobile }) => {
   test.skip(!isMobile, 'The desktop project exercises wheel zoom.');
   await page.goto('/');
-  const host = page.locator('.artboard-host'), frame = page.locator('.export-frame-guide');
+  const host = page.locator('.artboard-host'), frame = page.locator('.artwork-surface');
   await expect(page.locator('.artwork path').first()).toBeAttached();
   // Use native input so the browser decides whether to scroll the page.
   await page.setViewportSize({ width: 390, height: 620 });
@@ -247,7 +247,7 @@ test('pans at 400 percent without changing settled SVG geometry or its viewBox',
   const svg = page.locator('.artwork'), host = page.locator('.artboard-host');
   await expect.poll(() => svg.evaluate(el => (el as SVGSVGElement).viewBox.baseVal.width / el.closest('.artboard-host')!.clientWidth)).toBeCloseTo(0.25);
   const viewBox = await svg.getAttribute('viewBox');
-  const frame = page.locator('.export-frame-guide');
+  const frame = page.locator('.artwork-surface');
   const before = (await frame.boundingBox())!.x;
   const area = (await host.boundingBox())!, x = area.x + area.width / 2, y = area.y + area.height / 2;
   await page.mouse.move(x, y);
@@ -260,7 +260,7 @@ test('pans at 400 percent without changing settled SVG geometry or its viewBox',
   await expect(host.locator('.artwork-snapshot')).toBeVisible();
 });
 
-test('uses the full workspace and shows artwork outside the export guide', async ({ page }) => {
+test('uses the full workspace and shows artwork beyond the centered frame', async ({ page }) => {
   await page.goto('/'); await expect(page.locator('.artwork path').first()).toBeAttached();
   const p = freshPreset(); p.layers = [{ ...createLayer('unclipped'), projection: 'plane', style: 'mosaic', detail: 32, rotation: 0, scale: 1.5, warp: 0, twist: 0, jitter: 0, opacity: 1, blend: 'source-over', colors: ['#ff0000', '#ff0000', '#ff0000', '#ff0000'], relations: [createSource('wave', 'wave')] }];
   await page.getByLabel('Open project file').setInputFiles({ name: 'unclipped.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(p)) });
@@ -270,19 +270,17 @@ test('uses the full workspace and shows artwork outside the export guide', async
     return Math.abs(host.width - viewport.width) < 1 && Math.abs(host.height - viewport.height) < 1;
   })).toBe(true);
   await expect.poll(() => svg.evaluate(el => {
-    const host = el.closest('.artboard-host')!.getBoundingClientRect(), frame = el.closest('.artboard-host')!.querySelector('.export-frame-guide')!.getBoundingClientRect();
-    const center = frame.y + frame.height / 2;
-    for (let x = frame.right + 3; x < host.right - 3; x += 4) for (let y = center - 40; y <= center + 40; y += 4) {
-      const hit = document.elementFromPoint(x, y);
-      if (hit?.tagName === 'path' && el.contains(hit)) return true;
-    }
-    return false;
+    const host = el.closest('.artboard-host')!.getBoundingClientRect();
+    return Array.from(el.querySelectorAll('path')).some(path => {
+      const bounds = path.getBoundingClientRect();
+      return bounds.right > host.right + 8 || bounds.bottom > host.bottom + 8;
+    });
   })).toBe(true);
 });
 
 test('restores the SVG camera with Fit artwork and recovers layer paging after undo', async ({ page }) => {
   await page.goto('/'); await expect(page.locator('.artwork path').first()).toBeAttached();
-  const svg = page.locator('.artwork'), frame = page.locator('.export-frame-guide');
+  const svg = page.locator('.artwork'), frame = page.locator('.artwork-surface');
   const initial = await svg.getAttribute('viewBox'), initialWidth = (await frame.boundingBox())!.width;
   await page.getByRole('button', { name: 'Zoom in', exact: true }).click();
   await expect.poll(async () => (await frame.boundingBox())!.width / initialWidth).toBeCloseTo(1.2);
