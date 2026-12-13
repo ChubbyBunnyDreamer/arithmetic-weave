@@ -86,7 +86,10 @@ export class PixiSurface {
 
   private flushCreationProgress() {
     if (this.disposed || this.creationPending || this.creationProgress === undefined) return;
+    // Consume the latest sample. Keeping it would re-send the same progress
+    // after every worker reply and create an unbounded message feedback loop.
     const progress = this.creationProgress;
+    this.creationProgress = undefined;
     this.creationPending = true;
     void this.send({ type: 'creation', progress }).then(() => {
       this.creationPending = false;

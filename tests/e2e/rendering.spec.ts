@@ -113,6 +113,14 @@ test('renders, animates, and zooms one native PixiJS surface', async ({ page }) 
         const key = message.type === 'geometry' ? 'geometryRequests' : 'bitmapRequests';
         stats[key] = String(Number(stats[key] ?? 0) + 1);
       }
+      if (message?.type === 'creation') {
+        document.documentElement.dataset.creationMessages =
+          String(Number(document.documentElement.dataset.creationMessages ?? 0) + 1);
+      }
+      if (message?.type === 'view') {
+        document.documentElement.dataset.viewRequests =
+          String(Number(document.documentElement.dataset.viewRequests ?? 0) + 1);
+      }
       return Reflect.apply(post, this, [message, ...args]);
     };
   });
@@ -148,11 +156,13 @@ test('renders, animates, and zooms one native PixiJS surface', async ({ page }) 
   await page.waitForTimeout(500);
   expect(Number(await root.getAttribute('data-geometry-requests'))).toBeGreaterThan(first);
   await expect(canvas).toBeVisible();
-  const still = await canvas.screenshot();
+  const creationMessages = Number(await root.getAttribute('data-creation-messages'));
   await page.waitForTimeout(500);
   await pauseAnimation(page);
   await expect(canvas).toBeVisible();
-  expect((await canvas.screenshot()).equals(still)).toBe(false);
+  const updatedCreationMessages = Number(await root.getAttribute('data-creation-messages'));
+  expect(updatedCreationMessages).toBeGreaterThan(creationMessages);
+  expect(updatedCreationMessages).toBeLessThanOrEqual(creationMessages + 60);
   expect(await root.getAttribute('data-bitmap-requests')).toBeNull();
   await expect.poll(() => canvas.evaluate((surface: HTMLCanvasElement) => {
     return surface.width === Math.round(surface.clientWidth * devicePixelRatio)
@@ -851,15 +861,31 @@ test('keeps dense presets at display rate without rebuilding geometry', async ({
     await page.getByLabel('Project name').waitFor();
     await playAnimation(page);
     await page.locator('.artwork-gpu').waitFor({ state: 'visible' });
-    await page.waitForTimeout(500);
+    // Keep measuring after the incremental build finishes so the assertion
+    // covers the shader-driven breathing phase, not only the reveal.
+    await page.waitForTimeout(3000);
     const root = page.locator('html');
     const requests = Number(await root.getAttribute('data-geometry-requests'));
     expect(Number(await root.getAttribute('data-geometry-requests'))).toBe(requests);
+    const fps = await page.evaluate(async () => {
+      let frames = 0;
+      const start = performance.now();
+      await new Promise<void>(resolve => {
+        const tick = () => {
+          frames++;
+          if (performance.now() - start < 1000) requestAnimationFrame(tick);
+          else resolve();
+        };
+        requestAnimationFrame(tick);
+      });
+      return frames;
+    });
+    expect(fps).toBeGreaterThanOrEqual(30);
     await pauseAnimation(page);
   }
 });
 
-test('reveals twist-only GPU artwork without rebuilding geometry', async ({ page }) => {
+test('reveals and then breathes twist-only GPU artwork', async ({ page }) => {
   await page.addInitScript(() => {
     const getExtension = WebGL2RenderingContext.prototype.getExtension;
     WebGL2RenderingContext.prototype.getExtension = function (name: string) {
@@ -874,6 +900,10 @@ test('reveals twist-only GPU artwork without rebuilding geometry', async ({ page
       if (message?.type === 'creation') {
         document.documentElement.dataset.creationMessages =
           String(Number(document.documentElement.dataset.creationMessages ?? 0) + 1);
+      }
+      if (message?.type === 'view') {
+        document.documentElement.dataset.viewRequests =
+          String(Number(document.documentElement.dataset.viewRequests ?? 0) + 1);
       }
       return Reflect.apply(post, this, [message, ...args]);
     };
@@ -897,7 +927,22 @@ test('reveals twist-only GPU artwork without rebuilding geometry', async ({ page
   await page.waitForTimeout(2000);
   const after = await canvas.screenshot();
   expect(before.equals(after)).toBe(false);
-  await expect(page.locator('.motion-buttons').getByRole('button', { name: 'Play animation', exact: true })).toBeVisible();
+
+  // After the incremental reveal completes, the same mesh keeps breathing. No
+  // geometry is rebuilt while the shader pose changes.
+  const viewsWhileBreathing = Number(await page.locator('html').getAttribute('data-view-requests'));
+  const breathStart = await canvas.screenshot();
+  await page.waitForTimeout(600);
+  const breathEnd = await canvas.screenshot();
+  expect(Number(await page.locator('html').getAttribute('data-view-requests'))).toBeGreaterThan(viewsWhileBreathing);
+  expect(breathEnd.equals(breathStart)).toBe(false);
+  expect(Number(await page.locator('html').getAttribute('data-geometry-requests'))).toBe(1);
+
+  // Pausing is allowed to trade the lighter motion mesh for the exact,
+  // full-detail composition before the user exports or edits it.
+  await pauseAnimation(page);
+  await expect(canvas).toBeVisible();
+  await expect.poll(async () => Number(await page.locator('html').getAttribute('data-geometry-requests'))).toBe(2);
 });
 
 test('animates the SVG preview if the worker has no canvas support', async ({ page }) => {

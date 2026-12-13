@@ -16,7 +16,6 @@ const initialView: View = { zoom: 1, x: 0, y: 0 };
 const zoomSettleDelay = 650;
 const playbackInterval = 1000 / 60;
 const cpuPlaybackInterval = 1000 / 30;
-const motionRevealSeconds = 1.5;
 const editPreviewDelay = 100;
 const deepZoomMargin = 32;
 const clampZoom = (zoom: number) => Math.min(4, Math.max(0.5, zoom));
@@ -27,7 +26,7 @@ function anchoredView(start: View, factor: number, from: Point, to: Point = from
   return { zoom, x: to.x - (from.x - start.x) * ratio, y: to.y - (from.y - start.y) * ratio };
 }
 
-export default function Artboard({ project, creation, playing, editing, clock, presentedTime, onError, onFrame, onAutomatonFrame, onCreationScene, onAnimationComplete, onNotices }: {
+export default function Artboard({ project, creation, playing, editing, clock, presentedTime, onError, onFrame, onAutomatonFrame, onCreationScene, onNotices }: {
   project: Project; creation: CreationAnimation | null; playing: boolean; editing: boolean; clock: MutableRefObject<number>;
   presentedTime: MutableRefObject<number | null>;
   onError: (message: string) => void; onFrame: (time: number) => void;
@@ -75,8 +74,8 @@ export default function Artboard({ project, creation, playing, editing, clock, p
   const rotationGroup = useRef<SVGGElement>(null);
   const cancelPreview = useRef(() => {});
   const drag = useRef<{ id: number; view: View; start: Point } | null>(null);
-  const callbacks = useRef({ onError, onFrame, onAutomatonFrame, onCreationScene, onAnimationComplete, onNotices });
-  callbacks.current = { onError, onFrame, onAutomatonFrame, onCreationScene, onAnimationComplete, onNotices };
+  const callbacks = useRef({ onError, onFrame, onAutomatonFrame, onCreationScene, onNotices });
+  callbacks.current = { onError, onFrame, onAutomatonFrame, onCreationScene, onNotices };
 
   useEffect(() => {
     const observer = new ResizeObserver(([entry]) => {
@@ -298,6 +297,7 @@ export default function Artboard({ project, creation, playing, editing, clock, p
   const gpuStaticTransform = gpu !== null && playing && (speed !== 0 || twist)
     && !relationAnimation && !containsAutomaton;
   const gpuRevealMotion = gpuStaticTransform && twist && speed === 0;
+  const motionRevealSeconds = Math.max(0.75, Math.min(4, 2.5 * (5 / Math.max(1, motion.speed))));
   const discretePlayback = containsAutomaton && !continuousMotion && speed === 0;
   const discreteStart = useRef<{ time: number; now: number } | null>(null);
   const readDiscreteClock = useCallback(() => {
@@ -370,10 +370,7 @@ export default function Artboard({ project, creation, playing, editing, clock, p
       if (gpuRevealMotion && !revealFinished) {
         const progress = Math.max(0, Math.min(1, (now - revealStart) / 1000 / motionRevealSeconds));
         gpu.setCreationProgress(progress);
-        if (progress >= 1) {
-          revealFinished = true;
-          callbacks.current.onAnimationComplete?.();
-        }
+        if (progress >= 1) revealFinished = true;
       } else if (gpuStaticTransform) {
         if (now - lastRotationFrame + 0.5 >= playbackInterval) {
           if (lastRotationFrame !== -Infinity) observeFrameTime(elapsed);
@@ -498,6 +495,28 @@ export default function Artboard({ project, creation, playing, editing, clock, p
       finished = true; setRendering(false);
     };
 
+    // Pausing after GPU playback must restore full detail on the visible GPU
+    // surface. Otherwise the last lower-detail reveal frame would remain.
+    const restoreFullGpu = async () => {
+      // Let an immediately following restart/export cancel this restore before
+      // it allocates a second full-detail mesh.
+      await new Promise(resolve => window.setTimeout(resolve, 250));
+      if (stopped) return;
+      const geometry = await engine.drawGeometry(recipe, poseTime, 1);
+      if (stopped || !geometry) { if (!geometry) disableGpu.current(); return; }
+      await gpu!.draw(geometry, artWidth, artHeight, background, poseTime * speed);
+      if (stopped) return;
+      gpu!.canvas.hidden = false;
+      setShowGpu(true);
+      setShowFrame(false);
+      setRendering(false);
+      presentedTime.current = poseTime;
+      callbacks.current.onNotices?.(geometry.notices);
+      publishAutomatonFrame(poseTime);
+      gpuPose.current = { recipe, time: poseTime, quality: 1, cropped: false, empty: geometry.empty, notices: geometry.notices };
+      finished = true;
+    };
+
     let previouslyEmpty: boolean | undefined;
     let previousNotices: Record<string, string> | undefined;
 
@@ -516,7 +535,11 @@ export default function Artboard({ project, creation, playing, editing, clock, p
     const draw = async () => {
       if (stopped) return;
       try {
-        if (!gpuPlayback && !rasterPlayback) { await renderVector(poseTime); return; }
+        if (!gpuPlayback && !rasterPlayback) {
+          if (gpu && gpuPose.current) await restoreFullGpu();
+          else await renderVector(poseTime);
+          return;
+        }
         if (animatedPlayback && document.hidden) return;
         const { viewport: requested, zoom } = activeCamera.current;
         const geometryTime = gpuStaticTransform ? 0 : !animatedPlayback ? poseTime
