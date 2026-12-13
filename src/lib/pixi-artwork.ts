@@ -21,16 +21,17 @@ export class PixiArtwork {
 
   static async create(canvas: OffscreenCanvas, preserveDrawingBuffer = false) {
     DOMAdapter.set(WebWorkerAdapter);
-    const context = canvas.getContext('webgl2', {
+    const app = new Application();
+    await app.init({
+      canvas,
+      preference: ['webgpu', 'webgl'],
       antialias: true,
-      stencil: true,
+      autoStart: false,
+      backgroundAlpha: 0,
+      eventMode: 'none',
       powerPreference: 'high-performance',
       preserveDrawingBuffer,
     });
-    if (!context) throw new Error('WebGL 2 is unavailable in the rendering worker.');
-    const app = new Application();
-    await app.init({ canvas, context, preference: 'webgl', preferWebGLVersion: 2,
-      antialias: true, autoStart: false, backgroundAlpha: 0, eventMode: 'none' });
     return new PixiArtwork(app, canvas);
   }
 

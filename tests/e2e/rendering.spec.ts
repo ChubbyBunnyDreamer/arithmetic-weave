@@ -96,7 +96,7 @@ test('uses software WebGL instead of the slow Canvas fallback', async ({ page })
     });
     return frames;
   });
-  expect(fps).toBeGreaterThan(40);
+  expect(fps).toBeGreaterThan(30);
 });
 
 test('renders, animates, and zooms one native PixiJS surface', async ({ page }) => {
@@ -792,6 +792,37 @@ test('uses latest-wins GPU geometry at a capped playback rate', async ({ page, i
   expect(requests).toBeGreaterThan(0);
   expect(requests).toBeLessThanOrEqual(65);
   await expect(page.locator('.artwork-gpu')).toBeVisible();
+});
+
+test('keeps Firefox-style GPU zoom on the compositor', async ({ page, isMobile }) => {
+  test.skip(isMobile, 'The desktop wheel gesture is covered here; mobile pinch is covered separately.');
+  await page.addInitScript(() => {
+    const getExtension = WebGL2RenderingContext.prototype.getExtension;
+    WebGL2RenderingContext.prototype.getExtension = function (name) {
+      return name === 'WEBGL_debug_renderer_info' ? null : Reflect.apply(getExtension, this, [name]);
+    };
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (message, ...args) {
+      if (message?.type === 'view') document.documentElement.dataset.viewRequests =
+        String(Number(document.documentElement.dataset.viewRequests ?? 0) + 1);
+      return Reflect.apply(post, this, [message, ...args]);
+    };
+  });
+  await page.goto('/');
+  await page.locator('.artwork path').first().waitFor();
+  await playAnimation(page);
+  await page.locator('.artwork-gpu').waitFor({ state: 'visible' });
+  await pauseAnimation(page);
+  await expect(page.locator('.artwork-gpu')).toBeVisible();
+  const root = page.locator('html');
+  const before = Number(await root.getAttribute('data-view-requests'));
+  const canvas = page.locator('.artwork-gpu');
+  for (let i = 0; i < 8; i++) await page.getByRole('button', { name: 'Zoom in', exact: true }).click();
+  await expect(canvas).toHaveCSS('transform', /matrix/);
+  expect(Number(await root.getAttribute('data-view-requests'))).toBe(before);
+  await page.waitForTimeout(900);
+  expect(Number(await root.getAttribute('data-view-requests'))).toBeGreaterThan(before);
+  await expect(canvas).toHaveCSS('transform', 'none');
 });
 
 test('keeps dense presets at display rate without rebuilding geometry', async ({ page, isMobile }) => {

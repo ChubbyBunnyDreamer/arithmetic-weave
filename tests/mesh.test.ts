@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { buildMeshScene } from '../src/lib/render';
 import { immediate } from '../src/lib/pipeline';
 import { rectangleMeshData } from '../src/lib/mesh-geometry';
+import { GpuProgram } from 'pixi.js';
+import { meshWgsl } from '../src/lib/pixi-mesh';
 import { freshPreset } from '../src/lib/presets';
 
 describe('GPU mesh batching', () => {
@@ -21,6 +23,14 @@ describe('GPU mesh batching', () => {
       for (const index of mesh.indices) expect(index).toBeLessThan(vertexCount);
       for (let i = 1; i < mesh.orders.length; i++) expect(mesh.orders[i]).toBeGreaterThanOrEqual(mesh.orders[i - 1]);
     }
+  });
+
+it('provides a WebGPU program with the creation uniform in bind group 2', () => {
+    const program = GpuProgram.from({
+      vertex: { source: meshWgsl, entryPoint: 'mainVertex' },
+      fragment: { source: meshWgsl, entryPoint: 'mainFragment' },
+    });
+    expect(program.layout[2]?.creationUniforms).toBe(0);
   });
 
   it('creates a reusable opaque background quad', () => {

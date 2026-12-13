@@ -46,6 +46,7 @@ export default function Artboard({ project, creation, playing, editing, clock, p
   const vectorSvg = useRef<SVGSVGElement>(null);
   const snapshotCanvas = useRef<HTMLCanvasElement>(null);
   const interactionRef = useRef(false);
+  const gpuInteractionBase = useRef<Camera | null>(null);
   const snapshotReady = useRef(false);
   const snapshotVersion = useRef(0);
   const pendingView = useRef(initialView);
@@ -201,9 +202,16 @@ export default function Artboard({ project, creation, playing, editing, clock, p
   const beginInteraction = useCallback(() => {
     if (interactionRef.current) return;
     interactionRef.current = true;
-    // Animated surfaces already have their own camera path. The snapshot is
-    // only for the settled, static vector preview.
-    if (playing || creation || showFrame || showGpu) return;
+    // A GPU surface is already a raster. Keep the last GPU camera as the
+    // interaction base and transform that raster on the compositor; this
+    // avoids resizing and re-rendering a dense mesh on every wheel event.
+    if (showGpu) {
+      gpuInteractionBase.current = activeCamera.current.viewport;
+      return;
+    }
+    // Animated Canvas 2D surfaces already have their own camera path. The
+    // snapshot is only for the settled, static vector preview.
+    if (playing || creation || showFrame) return;
     if (snapshotReady.current) setSnapshotVisible(true);
     else void captureSnapshot();
   }, [captureSnapshot, playing, creation, showFrame, showGpu]);
@@ -254,7 +262,17 @@ export default function Artboard({ project, creation, playing, editing, clock, p
       `translate3d(${view.x + (1 - ratio) * width / 2}px, ${view.y + (1 - ratio) * height / 2}px, 0) scale(${ratio})`;
     guide.current?.setAttribute('transform', `translate(${viewport.x} ${viewport.y}) scale(${viewport.scale})`);
     activeCamera.current = { viewport, zoom: view.zoom };
-    if (gpu && (playing || showGpu)) {
+    if (gpu && showGpu) {
+      const base = gpuInteractionBase.current;
+      if (interactionRef.current && base) {
+        const ratio = viewport.scale / base.scale;
+        gpu.canvas.style.transform =
+          `translate3d(${viewport.x - base.x * ratio}px, ${viewport.y - base.y * ratio}px, 0) scale(${ratio})`;
+      } else {
+        gpu.canvas.style.transform = '';
+        try { gpu.setCamera(viewport, resolutionScale); } catch { disableGpu.current(); }
+      }
+    } else if (gpu && playing) {
       try { gpu.setCamera(viewport, resolutionScale); } catch { disableGpu.current(); }
     }
     positionCanvas();
@@ -422,7 +440,9 @@ export default function Artboard({ project, creation, playing, editing, clock, p
     }
   }, [sceneQuality, resolutionScale]);
   // Preview playback may adapt; exports and the settled still always use full detail.
-  const activeQuality = playing ? sceneQuality : 1;
+  // Dense twist-only presets animate a shader pose over a static mesh. Use a
+  // coarser mesh during that motion, then restore the exact paused composition.
+  const activeQuality = playing && gpuStaticTransform ? Math.max(sceneQuality, 2) : playing ? sceneQuality : 1;
 
   useLayoutEffect(() => {
     const engine = renderer.current;
@@ -720,6 +740,7 @@ export default function Artboard({ project, creation, playing, editing, clock, p
       zoomIdle.current = window.setTimeout(() => {
         zoomIdle.current = 0;
         interactionRef.current = false;
+        gpuInteractionBase.current = null;
         const zoom = pendingView.current.zoom;
         rasterZoomRef.current = zoom;
         const source = vectorSvg.current;
@@ -728,8 +749,9 @@ export default function Artboard({ project, creation, playing, editing, clock, p
           source.setAttribute('viewBox', `${width / 2 - width / (2 * zoom)} ${height / 2 - height / (2 * zoom)} ${width / zoom} ${height / zoom}`);
         }
         if (rotating) setCameraRevision(revision => revision + 1);
-        // Keep the composited snapshot visible. The vector's new viewBox is
-        // updated while display:none, so settling zoom cannot block the gesture.
+        // Render the settled camera once. Until then, the compositor moves the
+        // existing GPU raster, so Firefox wheel gestures cannot stall the mesh.
+        updateCamera.current(pendingView.current);
       }, zoomSettleDelay);
       updateCamera.current(current);
       if (current.zoom !== reportedZoom.current) {
