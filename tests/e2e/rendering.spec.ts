@@ -778,6 +778,9 @@ test('draws and verifies every preset mesh in the GPU worker', async ({ page }) 
     const expectedIds = preset.project.layers.map(layer => layer.id);
     await expect.poll(async () => (await readSceneEvents(page)).filter(event =>
       event.command === 'draw' && event.layerIds.join(',') === expectedIds.join(',')).length).toBeGreaterThan(0);
+    // Preset and motion transitions must never resurrect a live SVG rectangle.
+    await expect(page.locator('.artboard-host rect')).toHaveCount(0);
+    await expect(page.locator('.artwork rect')).toHaveCount(0);
     const draw = (await readSceneEvents(page)).find(event =>
       event.command === 'draw' && event.layerIds.join(',') === expectedIds.join(','))!;
     expectCompleteMeshes(draw, expectedIds);
@@ -796,32 +799,49 @@ test('keeps the GPU canvas free of interfering DOM overlays', async ({ page }) =
     const surface = document.querySelector('.artwork-surface') as HTMLElement;
     const vector = document.querySelector('.artwork') as SVGSVGElement;
     const hostBounds = host.getBoundingClientRect(), canvasBounds = canvas.getBoundingClientRect();
-    const hit = document.elementFromPoint(
-      hostBounds.left + hostBounds.width / 2,
-      hostBounds.top + hostBounds.height / 2,
-    );
+    const overlaps = (a: DOMRect, b: DOMRect) =>
+      !(a.right <= b.left || a.left >= b.right || a.bottom <= b.top || a.top >= b.bottom);
+    // Search the complete document, not only the vector tree. Icon glyphs may
+    // use tiny <rect> elements, but none of them may touch the artwork canvas.
+    const interferingRects = [...document.querySelectorAll('rect')]
+      .filter(rect => overlaps(rect.getBoundingClientRect(), canvasBounds))
+      .map(rect => rect.outerHTML.slice(0, 160));
+    // A single center hit test can miss an edge overlay. Sample an inset grid
+    // including corners and edges, away from the intentionally visible toolbar.
+    const hitGrid = [...Array(5)].flatMap((_, y) => [...Array(5)].map((_, x) => {
+      const point = document.elementFromPoint(
+        canvasBounds.left + canvasBounds.width * (0.08 + x * 0.21),
+        canvasBounds.top + canvasBounds.height * (0.08 + y * 0.16),
+      );
+      return {
+        point: `${x},${y}`,
+        rectHit: point instanceof SVGRectElement,
+      };
+    }));
     return {
-      liveRectCount: host.querySelectorAll('.artwork rect').length,
+      liveRectCount: host.querySelectorAll('rect').length,
+      interferingRects,
+      hitGrid,
       guideCount: host.querySelectorAll('.artboard-guide,.export-frame-guide').length,
       canvasPointerEvents: getComputedStyle(canvas).pointerEvents,
       surfacePointerEvents: getComputedStyle(surface).pointerEvents,
       surfaceBackground: getComputedStyle(surface).backgroundColor,
       vectorDisplay: getComputedStyle(vector).display,
-      hitClass: hit instanceof Element ? hit.className : '',
-      hitIsHost: hit === host,
       sameBounds: Math.abs(hostBounds.width - canvasBounds.width) < 1
         && Math.abs(hostBounds.height - canvasBounds.height) < 1,
     };
   });
-  expect(state).toEqual({
-    liveRectCount: 0,
+  expect(state.liveRectCount).toBe(0);
+  expect(state.interferingRects).toEqual([]);
+  expect(state.hitGrid).toEqual([...Array(5)].flatMap((_, y) => [...Array(5)].map((_, x) => ({
+    point: `${x},${y}`, rectHit: false,
+  }))));
+  expect(state).toMatchObject({
     guideCount: 0,
     canvasPointerEvents: 'none',
     surfacePointerEvents: 'none',
     surfaceBackground: 'rgba(0, 0, 0, 0)',
     vectorDisplay: 'none',
-    hitClass: 'artboard-host',
-    hitIsHost: true,
     sameBounds: true,
   });
 });

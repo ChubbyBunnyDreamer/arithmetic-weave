@@ -8,15 +8,14 @@ const creationFillSeconds = 0.14;
 const creationStaggerSeconds = 0.05;
 const creationFillDelaySeconds = 0.08;
 
-export default memo(function VectorArtwork({ scene, width, height, background, creation }: {
-  scene: VectorScene | null; width: number; height: number; background?: string; creation?: CreationAnimation | null;
+export default memo(function VectorArtwork({ scene, width, height, creation }: {
+  scene: VectorScene | null; width: number; height: number; creation?: CreationAnimation | null;
 }) {
   // The renderer returns the previous scene while a new seed is still being
   // built. Do not reveal it until the scene's seed matches the requested image.
   const layers = creation && scene?.seed !== creation.seed ? [] : scene?.layers;
   let creationIndex = 0;
   return <>
-    {background && <rect width={width} height={height} fill={background} />}
     {layers?.map(layer => <g key={layer.id} data-layer={layer.id} transform={layerTransform(layer, width, height)}>
       {layer.paths.map((path, index) => {
         const style = creation ? {
