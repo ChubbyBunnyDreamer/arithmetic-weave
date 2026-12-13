@@ -267,6 +267,9 @@ test('edits an automaton, holds the final generation, and restarts or reseeds th
 
   await motion.getByRole('button', { name: 'Restart animation', exact: true }).click();
   await expect(generation).toHaveValue('0');
+  // Restart keeps playback active, so the vector DOM is not the presentation
+  // surface until playback is paused.
+  await motion.getByRole('button', { name: 'Pause', exact: true }).click();
   await expect.poll(() => path.getAttribute('d')).not.toBe(finalPath);
   await generationEntry.fill('11');
   await generationEntry.press('Enter');

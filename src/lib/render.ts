@@ -420,7 +420,7 @@ function traceVisibleContour(path: GeometryPath, points: Point[], closed: boolea
 }
 
 function layerPose(project: Project, layer: Layer, time: number) {
-  const rotation = layer.rotation * Math.PI / 180 + (project.motion.rotate ? time * project.motion.speed * Math.PI / 180 : 0);
+  const rotation = layer.rotation * Math.PI / 180;
   const twist = layer.twist + (project.motion.twist ? Math.sin(time * project.motion.speed * 0.05) * project.motion.amplitude : 0);
   return { rotation, twist };
 }

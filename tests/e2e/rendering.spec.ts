@@ -65,6 +65,7 @@ async function canvasPixelStats(page: Page, canvas: ReturnType<Page['locator']>)
 type PixiSceneEvent = {
   command: 'clear' | 'draw' | 'export';
   backgroundAttached: boolean;
+  backgroundMode: 'opaque-clear' | 'transparent-clear';
   backgroundPose: { rotation: number; twist: number };
   backgroundVertexCount: number;
   backgroundIndexCount: number;
@@ -80,11 +81,12 @@ type PixiSceneEvent = {
   }>;
 };
 
-function expectStaticBackground(event: PixiSceneEvent) {
-  expect(event.backgroundAttached).toBe(true);
+function expectStaticBackground(event: PixiSceneEvent, cleared = false) {
+  expect(event.backgroundAttached).toBe(!cleared);
+  expect(event.backgroundMode).toBe(cleared ? 'transparent-clear' : 'opaque-clear');
   expect(event.backgroundPose).toEqual({ rotation: 0, twist: 0 });
-  expect(event.backgroundVertexCount).toBe(4);
-  expect(event.backgroundIndexCount).toBe(6);
+  expect(event.backgroundVertexCount).toBe(0);
+  expect(event.backgroundIndexCount).toBe(0);
 }
 
 function expectCompleteMeshes(event: PixiSceneEvent, expectedIds: string[]) {
@@ -630,74 +632,144 @@ test('restores the recorded playhead when undoing an edit after animation', asyn
   await expect(page.locator('.motion-time output')).toHaveText('00:00.0');
 });
 
-test('generate image creates a new procedural composition without playback', async ({ page }) => {
+test('motion replay rebuilds the current composition without a generate button', async ({ page, isMobile }) => {
   await page.goto('/');
   const path = page.locator('.artwork path').first();
-  await expect(path).toBeAttached();
+  await expect(path).toBeVisible();
   const original = await path.getAttribute('d');
-  await page.getByRole('button', { name: 'Generate image', exact: true }).click();
-  await page.locator('.render-status').waitFor({ state: 'hidden' });
-  await expect.poll(() => path.getAttribute('d')).not.toBe(original!);
-  await expect(page.getByRole('button', { name: 'Generate image', exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Pause', exact: true })).toHaveCount(0);
+  await playAnimation(page);
+  const canvas = page.locator('.artwork-gpu');
+  await expect(canvas).toBeVisible();
+  await expect(page.locator('.artwork')).toBeHidden();
+  if (isMobile) await page.getByRole('button', { name: 'Open controls', exact: true }).click();
+  await page.getByRole('button', { name: 'Restart animation', exact: true }).click();
+  await expect(canvas).toBeVisible();
+  await expect(page.locator('.artwork')).toBeHidden();
+  await expect.poll(() => path.getAttribute('d')).toBe(original!);
+  await expect(page.getByRole('button', { name: 'Generate image', exact: true })).toHaveCount(0);
 });
 
-test('generate image draws the full-detail composition progressively', async ({ page }) => {
-  await disableWebGL(page);
-  await page.goto('/');
-  const paths = page.locator('.artwork path');
-  await expect(paths.first()).toBeAttached();
-  const detailCount = await paths.count();
-  await page.getByRole('button', { name: 'Generate image', exact: true }).click();
-  await expect.poll(() => paths.count()).toBe(detailCount);
-  await expect(paths.first()).toHaveClass(/creation-path/);
-  await expect(paths.last()).toHaveClass(/creation-path/);
-  await expect(page.locator('.artwork-snapshot')).toBeHidden();
-  const delays = await paths.evaluateAll(nodes => nodes.map(node => parseFloat(getComputedStyle(node).animationDelay)));
-  expect(delays.at(-1)!).toBeGreaterThan(delays.at(0)!);
-  await page.waitForTimeout(100);
-  const offsets = await paths.evaluateAll(nodes => nodes.map(node => parseFloat(getComputedStyle(node).strokeDashoffset)));
-  expect(offsets.at(0)!).toBeLessThan(1);
-  // The reveal is presentational only: no artifact is dropped or simplified.
-  expect(offsets).toHaveLength(detailCount);
-});
-
-test('generate image clears and redraws the actual GPU scene', async ({ page }) => {
+test('motion replay clears and redraws the actual GPU scene', async ({ page, isMobile }) => {
   await instrumentPixiSceneState(page);
   await page.goto('/');
   await page.locator('.artwork path').first().waitFor();
-  await page.getByRole('button', { name: 'Generate image', exact: true }).click();
+  await playAnimation(page);
   const canvas = page.locator('.artwork-gpu');
-  await canvas.waitFor({ state: 'visible', timeout: 15000 });
-  await expect.poll(async () => (await readSceneEvents(page)).filter(event =>
-    event.command === 'clear' && event.meshCount === 0).length).toBeGreaterThan(0);
+  await canvas.waitFor({ state: 'visible' });
   await expect.poll(async () => (await readSceneEvents(page)).filter(event =>
     event.command === 'draw' && event.meshCount === 2).length).toBeGreaterThan(0);
-  const draw = (await readSceneEvents(page)).find(event => event.command === 'draw' && event.meshCount === 2);
-  expectCompleteMeshes(draw!, ['verdant-a', 'verdant-b']);
+  if (isMobile) await page.getByRole('button', { name: 'Open controls', exact: true }).click();
+  await page.getByRole('button', { name: 'Restart animation', exact: true }).click();
+  await expect.poll(async () => (await readSceneEvents(page)).filter(event =>
+    event.command === 'clear' && event.meshCount === 0).length).toBe(1);
+  const cleared = (await readSceneEvents(page)).find(event =>
+    event.command === 'clear' && event.meshCount === 0)!;
+  expectStaticBackground(cleared, true);
+  await expect.poll(async () => (await readSceneEvents(page)).filter(event =>
+    event.command === 'draw' && event.meshCount === 2).length).toBeGreaterThan(1);
+  const draw = (await readSceneEvents(page)).filter(event =>
+    event.command === 'draw' && event.meshCount === 2).at(-1)!;
+  expectCompleteMeshes(draw, ['verdant-a', 'verdant-b']);
 });
 
-test('generate image uses a smooth GPU creation reveal without dropping detail', async ({ page }) => {
+test('hides every artwork surface when all layers are disabled during playback', async ({ page, isMobile }) => {
+  await instrumentPixiSceneState(page);
+  await page.goto('/');
+  await page.locator('.artwork path').first().waitFor();
+  await playAnimation(page);
+  const canvas = page.locator('.artwork-gpu');
+  await canvas.waitFor({ state: 'visible' });
+  await expect.poll(async () => (await readSceneEvents(page)).filter(event =>
+    event.command === 'draw' && event.meshCount === 2).length).toBeGreaterThan(0);
+  if (isMobile) await page.getByRole('button', { name: 'Open controls', exact: true }).click();
+  await page.getByRole('button', { name: 'Design', exact: true }).click();
+  for (const row of await page.locator('.layer-row').all()) {
+    await row.locator('button[aria-label^="Hide layer"]').click();
+  }
+  await expect(canvas).toBeHidden();
+  await expect(page.locator('.artwork path')).toHaveCount(0);
+  await expect.poll(async () => (await readSceneEvents(page)).filter(event =>
+    event.command === 'clear' && event.meshCount === 0).length).toBeGreaterThan(0);
+  await page.getByRole('button', { name: 'Motion', exact: true }).click();
+  const state = await page.evaluate(() => ({
+    vectorDisplay: getComputedStyle(document.querySelector('.artwork')!).display,
+    snapshotHidden: (document.querySelector('.artwork-snapshot') as HTMLCanvasElement)!.hidden,
+    rasterHidden: (document.querySelector('.artwork-playback') as HTMLCanvasElement | null)?.hidden ?? true,
+    stageBackground: getComputedStyle(document.querySelector('.stage')!).backgroundColor,
+    playDisabled: document.querySelector<HTMLButtonElement>('.motion-buttons .primary')!.disabled,
+    restartDisabled: document.querySelector<HTMLButtonElement>('.motion-buttons .icon-button')!.disabled,
+  }));
+  expect(state).toEqual({
+    vectorDisplay: 'none',
+    snapshotHidden: true,
+    rasterHidden: true,
+    stageBackground: 'rgb(17, 27, 27)',
+    playDisabled: true,
+    restartDisabled: true,
+  });
+});
+
+test('ignores legacy rotation during build-then-breathe playback', async ({ page }) => {
   await page.addInitScript(() => {
-    // Exercise the PixiJS path even on Chromium's software WebGL implementation.
     const getExtension = WebGL2RenderingContext.prototype.getExtension;
     WebGL2RenderingContext.prototype.getExtension = function (name: string) {
       return name === 'WEBGL_debug_renderer_info' ? null : Reflect.apply(getExtension, this, [name]);
     };
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (message, ...args: any[]) {
+      if (message?.type === 'view') document.documentElement.dataset.lastViewRotation = String(message.rotation);
+      if (message?.type === 'draw') document.documentElement.dataset.lastDrawRotation = String(message.rotation);
+      return Reflect.apply(post, this, [message, ...args]);
+    };
+  });
+  const project = freshPreset();
+  project.motion.rotate = true;
+  project.motion.twist = false;
+  await page.goto('/');
+  await page.getByLabel('Open project file').setInputFiles({
+    name: 'legacy-rotation.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(project)),
+  });
+  await expect(page.getByLabel('Project name')).toHaveValue(project.name);
+  await playAnimation(page);
+  const canvas = page.locator('.artwork-gpu');
+  await canvas.waitFor({ state: 'visible' });
+  await expect(page.locator('html')).toHaveAttribute('data-last-draw-rotation', '0');
+  await page.waitForTimeout(500);
+  await expect(page.locator('html')).toHaveAttribute('data-last-view-rotation', '0');
+  await expect(canvas).toHaveCSS('transform', 'none');
+});
+
+test('motion replay uses a smooth GPU creation reveal without dropping detail', async ({ page, isMobile }) => {
+  await page.addInitScript(() => {
+    const getExtension = WebGL2RenderingContext.prototype.getExtension;
+    WebGL2RenderingContext.prototype.getExtension = function (name: string) {
+      return name === 'WEBGL_debug_renderer_info' ? null : Reflect.apply(getExtension, this, [name]);
+    };
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (message, ...args: any[]) {
+      if (message?.type === 'creation') document.documentElement.dataset.creationMessages =
+        String(Number(document.documentElement.dataset.creationMessages ?? 0) + 1);
+      return Reflect.apply(post, this, [message, ...args]);
+    };
   });
   await page.goto('/');
   const paths = page.locator('.artwork path'), vector = page.locator('.artwork');
-  await expect(paths.first()).toBeAttached();
+  await expect(paths.first()).toBeVisible();
   const detailCount = await paths.count();
-  await page.getByRole('button', { name: 'Generate image', exact: true }).click();
+  await playAnimation(page);
   const canvas = page.locator('.artwork-gpu');
   await expect(canvas).toBeVisible();
   await expect(vector).toBeHidden();
-  expect(await paths.count()).toBe(detailCount);
-  // The GPU reveal has the same 1.5-second lifetime as the vector fallback.
+  const creationMessages = Number(await page.locator('html').getAttribute('data-creation-messages'));
+  if (isMobile) await page.getByRole('button', { name: 'Open controls', exact: true }).click();
+  await page.getByRole('button', { name: 'Restart animation', exact: true }).click();
+  await expect(canvas).toBeVisible();
+  await expect(vector).toBeHidden();
+  await expect.poll(async () => Number(await page.locator('html').getAttribute('data-creation-messages')))
+    .toBeGreaterThan(creationMessages);
   await page.waitForTimeout(1800);
-  await expect(canvas).toBeHidden();
-  await expect(vector).toBeVisible();
+  await expect(canvas).toBeVisible();
+  await expect(vector).toBeHidden();
   expect(await paths.count()).toBe(detailCount);
 });
 
@@ -720,7 +792,7 @@ test('hides stale GPU artwork while switching presets during motion playback', a
     event.command === 'clear' && event.meshCount === 0).length).toBe(1);
   const cleared = (await readSceneEvents(page)).find(event =>
     event.command === 'clear' && event.meshCount === 0)!;
-  expectStaticBackground(cleared);
+  expectStaticBackground(cleared, true);
   expect(cleared.layerIds).toEqual([]);
   expect(cleared.meshes).toEqual([]);
   await expect.poll(async () => (await readSceneEvents(page)).filter(event =>
@@ -1380,6 +1452,9 @@ test('animates the SVG preview if the worker has no canvas support', async ({ pa
   await playAnimation(page);
   const initial = await path.getAttribute('d');
   await expect(path).not.toHaveAttribute('d', initial!);
+  await expect(path).toBeVisible();
+  await expect(path).toHaveClass(/creation-path/);
+  await page.waitForTimeout(1800);
   await expect(path).toBeVisible();
   await expect(page.locator('.artwork-playback')).toBeHidden();
 });

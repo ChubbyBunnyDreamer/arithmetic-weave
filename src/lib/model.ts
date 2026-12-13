@@ -138,7 +138,7 @@ export function parseProject(input: unknown): Project {
   });
   const motion = input.motion;
   requireThat(plain(motion) && typeof motion.rotate === 'boolean' && typeof motion.twist === 'boolean' && numberIn(motion.speed, 1, 30) && numberIn(motion.amplitude, 0, 2) && numberIn(motion.time, 0, 1e9), 'Invalid animation settings.');
-  return { version: 2, name: input.name as string, seed: input.seed as number, background: input.background as string, aspect: input.aspect as Project['aspect'], layers, motion: { rotate: motion.rotate as boolean, twist: motion.twist as boolean, speed: motion.speed as number, amplitude: motion.amplitude as number, time: motion.time as number } };
+  return { version: 2, name: input.name as string, seed: input.seed as number, background: input.background as string, aspect: input.aspect as Project['aspect'], layers, motion: { rotate: false, twist: motion.twist as boolean, speed: motion.speed as number, amplitude: motion.amplitude as number, time: motion.time as number } };
 }
 
 export function serializeProject(project: Project) { return JSON.stringify(project, null, 2); }

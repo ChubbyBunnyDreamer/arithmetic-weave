@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
 import { Expand, Focus, Minus, Plus } from 'lucide-react';
-import { CREATION_ANIMATION_SECONDS, type CreationAnimation, type Project } from '../lib/model';
+import { CREATION_ANIMATION_SECONDS, type Project } from '../lib/model';
 import { AUTOMATON_GENERATIONS_PER_SECOND, automatonGeneration, hasAutomaton, hasRelationAnimation, LAST_AUTOMATON_GENERATION } from '../lib/relations';
 import { dimensions } from '../lib/model';
 import { Renderer } from '../lib/worker-client';
@@ -26,11 +26,11 @@ function anchoredView(start: View, factor: number, from: Point, to: Point = from
   return { zoom, x: to.x - (from.x - start.x) * ratio, y: to.y - (from.y - start.y) * ratio };
 }
 
-export default function Artboard({ project, creation, playing, editing, playbackRevision = 0, clock, presentedTime, onError, onFrame, onAutomatonFrame, onCreationScene, onNotices, projectRevision = 0 }: {
-  project: Project; creation: CreationAnimation | null; playing: boolean; editing: boolean; playbackRevision: number; clock: MutableRefObject<number>;
+export default function Artboard({ project, playing, editing, playbackRevision = 0, clock, presentedTime, onError, onFrame, onAutomatonFrame, onNotices, projectRevision = 0 }: {
+  project: Project; playing: boolean; editing: boolean; playbackRevision: number; clock: MutableRefObject<number>;
   presentedTime: MutableRefObject<number | null>;
   onError: (message: string) => void; onFrame: (time: number) => void;
-  onAutomatonFrame: (time: number, finished: boolean) => void; onCreationScene: (creation: CreationAnimation) => void;
+  onAutomatonFrame: (time: number, finished: boolean) => void;
   onNotices?: (notices: Record<string, string>) => void; projectRevision?: number;
 }) {
   const host = useRef<HTMLDivElement>(null), renderer = useRef<Renderer | null>(null);
@@ -56,12 +56,15 @@ export default function Artboard({ project, creation, playing, editing, playback
   const [gpu, setGpu] = useState<PixiSurface | null>(null);
   const [showGpu, setShowGpu] = useState(false);
   const disableGpu = useRef(() => {});
-  const gpuPose = useRef<{ recipe: Project; time: number; quality: number; cropped: boolean; empty: boolean; notices: Record<string, string> } | null>(null);
+  const gpuPose = useRef<{ recipe: Project; time: number; quality: number; empty: boolean; notices: Record<string, string> } | null>(null);
   const artwork = useRef<HTMLDivElement>(null);
   const paintedCamera = useRef<Camera | null>(null);
   const requestCameraFrame = useRef<(() => void) | null>(null);
   const requestDisplayFrame = useRef<(() => void) | null>(null);
   const [showFrame, setShowFrame] = useState(false), [frameEmpty, setFrameEmpty] = useState(false);
+  const [cpuCanvasAvailable, setCpuCanvasAvailable] = useState(true);
+  const [cpuRevealActive, setCpuRevealActive] = useState(false);
+  const cpuRevealStartedRevision = useRef(-1);
   const settled = useRef<{ recipe: Project; time: number; quality: number; scene: VectorScene } | null>(null);
   const canvasUnavailable = useRef(false);
   const [scene, setScene] = useState<VectorScene | null>(null), [progress, setProgress] = useState('Weaving your composition…');
@@ -72,8 +75,8 @@ export default function Artboard({ project, creation, playing, editing, playback
   const rotationGroup = useRef<SVGGElement>(null);
   const cancelPreview = useRef(() => {});
   const drag = useRef<{ id: number; view: View; start: Point } | null>(null);
-  const callbacks = useRef({ onError, onFrame, onAutomatonFrame, onCreationScene, onNotices });
-  callbacks.current = { onError, onFrame, onAutomatonFrame, onCreationScene, onNotices };
+  const callbacks = useRef({ onError, onFrame, onAutomatonFrame, onNotices });
+  callbacks.current = { onError, onFrame, onAutomatonFrame, onNotices };
 
   useEffect(() => {
     const observer = new ResizeObserver(([entry]) => {
@@ -129,7 +132,9 @@ export default function Artboard({ project, creation, playing, editing, playback
   }, []);
 
   const [artWidth, artHeight] = dimensions(project.aspect, 1000);
-  const speed = project.motion.rotate ? project.motion.speed : 0;
+  // Presentation motion is build-then-breathe only. Global rotation is disabled
+  // even for legacy projects that still contain motion.rotate = true.
+  const speed = 0;
 
   const fit = Math.max(0.001, Math.min((size[0] - 32) / artWidth, (size[1] - 28) / artHeight));
   const frameX = (size[0] - artWidth * fit) / 2, frameY = (size[1] - artHeight * fit) / 2;
@@ -148,7 +153,10 @@ export default function Artboard({ project, creation, playing, editing, playback
   const setSnapshotVisible = useCallback((visible: boolean) => {
     snapshotVisibleRef.current = visible;
     if (snapshotCanvas.current) snapshotCanvas.current.hidden = !visible;
-    if (vectorSvg.current) vectorSvg.current.style.display = visible ? 'none' : 'block';
+    // Turning a snapshot off must not turn the vector on. The presentation-mode
+    // effect is the sole owner of vector visibility; doing both here allowed a
+    // static vector copy to appear underneath the animated GPU canvas.
+    if (visible && vectorSvg.current) vectorSvg.current.style.display = 'none';
   }, []);
   const captureSnapshot = useCallback(async function captureSnapshot() {
     if (snapshotCapturing.current) {
@@ -212,14 +220,15 @@ export default function Artboard({ project, creation, playing, editing, playback
     if (showGpu && playing) return;
     // Animated Canvas 2D surfaces already have their own camera path. The
     // snapshot is only for the settled, static vector preview.
-    if (playing || creation || showFrame) return;
+    if (playing || showFrame) return;
     if (snapshotReady.current) setSnapshotVisible(true);
     else void captureSnapshot();
-  }, [captureSnapshot, playing, creation, showFrame, showGpu]);
+  }, [captureSnapshot, playing, showFrame, showGpu]);
   useLayoutEffect(() => {
     if (snapshotCanvas.current) snapshotCanvas.current.hidden = true;
   }, []);
   useEffect(() => {
+    if (!playing) setCpuRevealActive(false);
     if (playing) setSnapshotVisible(false);
     else {
       renderSamples.current = [];
@@ -229,14 +238,11 @@ export default function Artboard({ project, creation, playing, editing, playback
       setResolutionScale(1);
     }
   }, [playing]);
-  useEffect(() => {
-    if (!creation || scene?.seed !== creation.seed || gpu) return;
-    onCreationScene(creation);
-  }, [creation, scene, onCreationScene]);
   // A preset load must not leave the previous GPU mesh visible while the new
   // recipe is building. Hide every old surface synchronously; the renderer
   // effect will reveal only geometry belonging to the loaded project.
   const seenProjectRevision = useRef(projectRevision);
+  const appliedRestartRevision = useRef(0);
   useLayoutEffect(() => {
     if (seenProjectRevision.current === projectRevision) return;
     seenProjectRevision.current = projectRevision;
@@ -245,33 +251,16 @@ export default function Artboard({ project, creation, playing, editing, playback
     if (canvas.current) canvas.current.hidden = true;
     if (gpu) {
       gpu.canvas.hidden = true;
+      gpuPose.current = null;
       gpu.clear();
     }
     if (vectorSvg.current) vectorSvg.current.style.display = 'none';
     setScene(null);
     setShowFrame(false);
-    setShowGpu(false);
+    setCpuRevealActive(false);
     setRendering(true);
     setProgress('Loading the selected preset…');
   }, [projectRevision, gpu]);
-  useEffect(() => {
-    if (!showFrame && !showGpu) return;
-    snapshotVisibleRef.current = false;
-    if (snapshotCanvas.current) snapshotCanvas.current.hidden = true;
-    if (vectorSvg.current) vectorSvg.current.style.display = 'none';
-  }, [showFrame, showGpu]);
-  // A new image starts on a blank vector. Hide every cached or GPU surface
-  // synchronously so an old preset can never bleed through while it renders.
-  useLayoutEffect(() => {
-    if (!creation) return;
-    snapshotVisibleRef.current = false;
-    if (snapshotCanvas.current) snapshotCanvas.current.hidden = true;
-    if (vectorSvg.current) vectorSvg.current.style.display = 'block';
-    if (canvas.current) canvas.current.hidden = true;
-    if (gpu) gpu.canvas.hidden = true;
-    setShowFrame(false);
-    setShowGpu(false);
-  }, [creation, gpu]);
   const applyCamera = useCallback((view: View) => {
     const [width, height] = size;
     const viewport: Camera = {
@@ -327,8 +316,64 @@ export default function Artboard({ project, creation, playing, editing, playback
   // Twist is part of procedural geometry, not a cached-sprite transform.
   const gpuStaticTransform = gpu !== null && playing && (speed !== 0 || twist)
     && !relationAnimation && !containsAutomaton;
-  const gpuRevealMotion = gpuStaticTransform && twist && speed === 0;
+  const gpuRevealMotion = gpuStaticTransform && twist;
   const motionRevealSeconds = Math.max(0.75, Math.min(4, 2.5 * (5 / Math.max(1, motion.speed))));
+  const hasArtwork = participates.length > 0;
+  const cpuPlaybackSurface = playing && !gpu && hasArtwork && changesWithTime && cpuCanvasAvailable && !cpuRevealActive;
+  const presentationMode: 'empty' | 'gpu' | 'cpu' | 'vector' = !hasArtwork
+    ? 'empty'
+    : gpu && showGpu
+      ? 'gpu'
+      : cpuPlaybackSurface
+        ? 'cpu'
+        : 'vector';
+  // One mode owns the visible artwork. Every other surface is hidden in the
+  // same commit, so restarts cannot expose a stale static copy underneath the
+  // moving GPU render.
+  useLayoutEffect(() => {
+    snapshotVisibleRef.current = false;
+    if (snapshotCanvas.current) snapshotCanvas.current.hidden = true;
+    // A project transition renders with every surface hidden. This prevents a
+    // previous preset from appearing while its replacement is being built.
+    if (rendering && !playing) {
+      if (canvas.current) canvas.current.hidden = true;
+      if (gpu) gpu.canvas.hidden = true;
+      if (vectorSvg.current) vectorSvg.current.style.display = 'none';
+      setShowFrame(false);
+      return;
+    }
+    if (canvas.current) canvas.current.hidden = presentationMode !== 'cpu';
+    if (gpu) gpu.canvas.hidden = presentationMode !== 'gpu';
+    if (vectorSvg.current) vectorSvg.current.style.display = presentationMode === 'vector' ? 'block' : 'none';
+    setShowGpu(presentationMode === 'gpu');
+    setShowFrame(presentationMode === 'cpu');
+  }, [presentationMode, gpu, showGpu, rendering, playing]);
+  // The CPU fallback gets the same build-then-breathe contract as the GPU
+  // path. During the reveal the vector is the only visible surface; the CPU
+  // frame canvas takes over only after the build is complete.
+  useEffect(() => {
+    if (!playing || gpu || !hasArtwork || !changesWithTime || !scene) return;
+    if (cpuRevealStartedRevision.current === playbackRevision) return;
+    cpuRevealStartedRevision.current = playbackRevision;
+    setCpuRevealActive(true);
+    const timer = window.setTimeout(() => setCpuRevealActive(false), CREATION_ANIMATION_SECONDS * 1000);
+    return () => clearTimeout(timer);
+  }, [playing, playbackRevision, gpu, hasArtwork, changesWithTime, scene]);
+  useEffect(() => {
+    if (presentationMode !== 'empty' || !gpu) return;
+    gpuPose.current = null;
+    setScene(null);
+    gpu.clear();
+  }, [presentationMode, gpu]);
+  // A restart must start from an actually empty GPU scene. Clear before the
+  // render effect can draw the new reveal; worker messages remain ordered.
+  useLayoutEffect(() => {
+    if (playbackRevision === 0 || appliedRestartRevision.current === playbackRevision) return;
+    if (!playing || !gpu || !hasArtwork || !showGpu) return;
+    appliedRestartRevision.current = playbackRevision;
+    gpuPose.current = null;
+    gpu.clear();
+  }, [playbackRevision, playing, gpu, hasArtwork, showGpu]);
   const discretePlayback = containsAutomaton && !continuousMotion && speed === 0;
   const discreteStart = useRef<{ time: number; now: number } | null>(null);
   const readDiscreteClock = useCallback(() => {
@@ -362,7 +407,7 @@ export default function Artboard({ project, creation, playing, editing, playback
     // Rotation is common to all layers, so it only changes the artwork transform.
     const position = (present = false) => {
       const time = playing ? clock.current : project.motion.time;
-      const rotation = time * speed;
+      const rotation = 0;
       const breath = playing && motion.twist ? Math.sin(time * motion.speed * 0.05) * motion.amplitude : 0;
       if (gpuPlayback) {
         gpu.setPose(rotation, breath, present ? () => { if (active) presentedTime.current = time; } : undefined);
@@ -434,8 +479,8 @@ export default function Artboard({ project, creation, playing, editing, playback
     motion: { rotate: false, twist, speed: twistSpeed, amplitude, time: 0 },
   }), [layers, seed, background, aspect, twist, twistSpeed, amplitude]);
   const frameRecipe = useMemo((): Project => ({
-    ...recipe, motion: { ...recipe.motion, rotate: speed !== 0, speed: speed || twistSpeed },
-  }), [recipe, speed, twistSpeed]);
+    ...recipe, motion: { ...recipe.motion, rotate: false, speed: twistSpeed },
+  }), [recipe, twistSpeed]);
   // A recipe change immediately invalidates the old preset's snapshot. Capture
   // is deferred until editing finishes so slider gestures cannot schedule a
   // snapshot for every intermediate project value.
@@ -449,16 +494,16 @@ export default function Artboard({ project, creation, playing, editing, playback
   // Rasterize the settled vector once while the user is idle. Pan and zoom can
   // then move a composited canvas instead of re-rendering complex SVG paths.
   useEffect(() => {
-    if (playing || creation || showFrame || showGpu || editing || !scene) return;
+    if (playing || showFrame || showGpu || editing || !scene) return;
     const timer = window.setTimeout(() => void captureSnapshot(), 100);
     return () => clearTimeout(timer);
-  }, [recipe, scene, playing, creation, showFrame, showGpu, editing, size, captureSnapshot]);
+  }, [recipe, scene, playing, showFrame, showGpu, editing, size, captureSnapshot]);
   const rotating = playing && speed !== 0 && !changesWithTime;
   // At deep zoom, even rotating prebuilt SVG paths can trigger expensive
   // rasterization. The worker reuses the same paths and clips to the viewport.
-  const rasterPlayback = !gpu && playing && (changesWithTime || (rotating && activeCamera.current.zoom >= 2 && participates.length > 0));
+  const rasterPlayback = !gpu && playing && hasArtwork && (changesWithTime || (rotating && activeCamera.current.zoom >= 2));
   const animatedPlayback = rasterPlayback || (gpu !== null && playing && (gpuGeometryAnimation || gpuStaticTransform));
-  const gpuPlayback = playing && gpu !== null;
+  const gpuPlayback = playing && gpu !== null && hasArtwork;
   const sceneQualityRef = useRef(sceneQuality);
   const resolutionScaleRef = useRef(resolutionScale);
   sceneQualityRef.current = sceneQuality;
@@ -496,10 +541,6 @@ export default function Artboard({ project, creation, playing, editing, playback
     const saved = settled.current?.recipe === recipe ? settled.current : null;
     if (!gpuPlayback && !rasterPlayback && saved?.time === poseTime && saved.quality === activeQuality) {
       setScene(saved.scene);
-      // Returning directly from the settled-scene cache must also restore the
-      // vector layer. A CPU animation can pause back onto this cache while its
-      // last bitmap is deliberately held, leaving the old vector display:none.
-      if (vectorSvg.current) vectorSvg.current.style.display = 'block';
       setShowFrame(false);
       setRendering(false);
       callbacks.current.onNotices?.(saved.scene.notices);
@@ -525,10 +566,9 @@ export default function Artboard({ project, creation, playing, editing, playback
       if (stopped || !result.scene) return;
       if (!rasterPlayback) {
         settled.current = { recipe, time, quality: activeQuality, scene: result.scene };
-        if (vectorSvg.current) vectorSvg.current.style.display = 'block';
       }
       else {
-        rotationGroup.current?.setAttribute('transform', `rotate(${time * speed} ${artWidth / 2} ${artHeight / 2})`);
+        rotationGroup.current?.setAttribute('transform', 'none');
         presentedTime.current = time;
       }
       setScene(result.scene);
@@ -543,7 +583,7 @@ export default function Artboard({ project, creation, playing, editing, playback
     const restoreFullGpu = async () => {
       const geometry = await engine.drawGeometry(recipe, poseTime, 1);
       if (stopped || !geometry) { if (!geometry) disableGpu.current(); return; }
-      await gpu!.draw(geometry, artWidth, artHeight, background, poseTime * speed, false, true);
+      await gpu!.draw(geometry, artWidth, artHeight, background, 0, false, true);
       if (stopped) return;
       gpu!.canvas.hidden = false;
       setShowGpu(true);
@@ -552,7 +592,7 @@ export default function Artboard({ project, creation, playing, editing, playback
       presentedTime.current = poseTime;
       callbacks.current.onNotices?.(geometry.notices);
       publishAutomatonFrame(poseTime);
-      gpuPose.current = { recipe, time: poseTime, quality: 1, cropped: false, empty: geometry.empty, notices: geometry.notices };
+      gpuPose.current = { recipe, time: poseTime, quality: 1, empty: geometry.empty, notices: geometry.notices };
       finished = true;
     };
 
@@ -572,10 +612,10 @@ export default function Artboard({ project, creation, playing, editing, playback
     };
 
     const draw = async () => {
-      if (stopped) return;
+      if (stopped || !hasArtwork) return;
       try {
         if (!gpuPlayback && !rasterPlayback) {
-          if (gpu && gpuPose.current) await restoreFullGpu();
+          if (gpu && (gpuPose.current || showGpu)) await restoreFullGpu();
           else await renderVector(poseTime);
           return;
         }
@@ -583,28 +623,24 @@ export default function Artboard({ project, creation, playing, editing, playback
         const { viewport: requested, zoom } = activeCamera.current;
         const geometryTime = gpuStaticTransform ? 0 : !animatedPlayback ? poseTime
           : discretePlayback ? automatonGeneration(readDiscreteClock()) / AUTOMATON_GENERATIONS_PER_SECOND : clock.current;
-        const rotation = gpuStaticTransform ? clock.current * speed
-          : (animatedPlayback ? geometryTime : clock.current) * speed;
+        const rotation = 0;
         if (discretePlayback && geometryTime === lastAutomatonFrame && (gpu || requested === lastDrawnCamera)) return;
         if (gpuPlayback) {
           let pose = gpuPose.current;
-          const cropped = animatedPlayback && !discretePlayback && zoom >= 2;
-          if (pose?.recipe !== recipe || pose.time !== geometryTime || pose.quality !== activeQuality || pose.cropped !== cropped) {
-            // Keep a buffer around the viewport so the presented geometry can follow a drag.
-            const margin = 96;
-            const view = cropped ? { rotation: rotation * Math.PI / 180, viewport: { ...requested,
-              x: requested.x + margin, y: requested.y + margin, width: requested.width + 2 * margin,
-              height: requested.height + 2 * margin, density: devicePixelRatio } } : undefined;
-            const geometry = await engine.drawGeometry(recipe, geometryTime, activeQuality, view);
+          if (pose?.recipe !== recipe || pose.time !== geometryTime || pose.quality !== activeQuality) {
+            // Zoom is camera-only. Rebuilding geometry at a zoom threshold made
+            // animation frames disappear while cropped geometry was in flight.
+            const geometry = await engine.drawGeometry(recipe, geometryTime, activeQuality);
             if (stopped || (animatedPlayback && document.hidden)) return;
             if (!geometry) { disableGpu.current(); return; }
             await gpu.draw(geometry, artWidth, artHeight, background, rotation, gpuRevealMotion, true);
             if (stopped) return;
-            const empty = cropped ? (pose?.recipe === recipe && pose.empty && geometry.empty) : geometry.empty;
-            pose = { recipe, time: geometryTime, quality: activeQuality, cropped, empty, notices: geometry.notices };
+            const empty = geometry.empty;
+            pose = { recipe, time: geometryTime, quality: activeQuality, empty, notices: geometry.notices };
             gpuPose.current = pose;
           }
           if (animatedPlayback) presentedTime.current = gpuStaticTransform ? clock.current : geometryTime;
+          if (!hasArtwork || stopped) return;
           gpu.canvas.hidden = false;
           if (!finished) {
             setShowGpu(true); setShowFrame(false); setRendering(false); finished = true;
@@ -654,6 +690,7 @@ export default function Artboard({ project, creation, playing, editing, playback
             }
           }
           canvasUnavailable.current = true;
+          setCpuCanvasAvailable(false);
         }
         await renderVector(geometryTime);
         lastDrawnCamera = requested;
@@ -735,69 +772,7 @@ export default function Artboard({ project, creation, playing, editing, playback
       else callback = requestAnimationFrame(run);
     }
     return stop;
-  }, [cameraRevision, creation, playbackRevision, recipe, frameRecipe, poseTime, activeQuality, rotating, observeRenderTime, rasterPlayback, animatedPlayback, gpuPlayback, containsAutomaton, discretePlayback, artWidth, artHeight, background, clock, speed, presentedTime, readDiscreteClock, positionCanvas, gpu, editing]);
-
-  // Hardware path: upload one full-detail mesh and reveal it through the
-  // per-vertex creation-order shader. No render texture is baked.
-  useEffect(() => {
-    if (!creation || !gpu || !scene || scene.seed !== creation.seed) return;
-    const engine = renderer.current;
-    if (!engine) return;
-    let stopped = false, drawing = false, frame = 0;
-    const hideVector = () => {
-      snapshotVisibleRef.current = false;
-      if (snapshotCanvas.current) snapshotCanvas.current.hidden = true;
-      if (canvas.current) canvas.current.hidden = true;
-      if (vectorSvg.current) vectorSvg.current.style.display = 'none';
-      if (gpu) gpu.canvas.hidden = true;
-    };
-    const showVector = () => {
-      if (vectorSvg.current) vectorSvg.current.style.display = 'block';
-    };
-    const run = async () => {
-      if (drawing) return;
-      drawing = true;
-      try {
-        hideVector();
-        setRendering(true);
-        setProgress('Preparing the creation animation…');
-        gpu.clear();
-        const geometry = await engine.drawGeometry(recipe, 0, 1);
-        if (stopped) return;
-        if (!geometry) { showVector(); disableGpu.current(); return; }
-        gpu.setCamera(activeCamera.current.viewport);
-        await gpu.draw(geometry, artWidth, artHeight, background, 0, true, true);
-        if (stopped) return;
-        gpu.canvas.hidden = false;
-        setShowGpu(true);
-        setShowFrame(false);
-        setFrameEmpty(geometry.empty);
-        setRendering(false);
-        callbacks.current.onNotices?.(geometry.notices);
-        onCreationScene(creation);
-        const start = performance.now();
-        const tick = (now: number) => {
-          const progress = Math.max(0, Math.min(1, (now - start) / (CREATION_ANIMATION_SECONDS * 1000)));
-          gpu.setCreationProgress(progress);
-          if (progress >= 1) gpu.finishCreation();
-          else frame = requestAnimationFrame(tick);
-        };
-        frame = requestAnimationFrame(tick);
-      } catch {
-        if (!stopped) { showVector(); disableGpu.current(); }
-      } finally {
-        drawing = false;
-      }
-    };
-    void run();
-    return () => {
-      stopped = true;
-      cancelAnimationFrame(frame);
-      engine.cancel();
-      showVector();
-      if (gpu) gpu.canvas.hidden = true;
-    };
-  }, [creation, scene, gpu, recipe, artWidth, artHeight, background, onCreationScene]);
+  }, [cameraRevision, playbackRevision, recipe, frameRecipe, poseTime, activeQuality, rotating, observeRenderTime, rasterPlayback, animatedPlayback, gpuPlayback, containsAutomaton, discretePlayback, artWidth, artHeight, background, clock, speed, presentedTime, readDiscreteClock, positionCanvas, gpu, editing]);
 
   const moveView = useCallback((next: View) => {
     const previous = pendingView.current;
@@ -922,7 +897,7 @@ export default function Artboard({ project, creation, playing, editing, playback
         <svg ref={vectorSvg} className="artwork" xmlns="http://www.w3.org/2000/svg" viewBox={`${width / 2 - width / (2 * rasterZoomRef.current)} ${height / 2 - height / (2 * rasterZoomRef.current)} ${width / rasterZoomRef.current} ${height / rasterZoomRef.current}`} role="img" aria-label={`${project.name}, a generative arithmetic composition`} style={{ width, height }}>
           <g transform={`translate(${frameX} ${frameY}) scale(${fit})`}>
             <g>
-              <g ref={rotationGroup}><VectorArtwork key={creation?.token ?? 'complete'} creation={creation} scene={scene} width={artWidth} height={artHeight} /></g>
+              <g ref={rotationGroup}><VectorArtwork key={cpuRevealActive ? `reveal-${playbackRevision}` : 'complete'} creation={cpuRevealActive ? { seed, token: playbackRevision } : null} scene={scene} width={artWidth} height={artHeight} /></g>
             </g>
           </g>
         </svg>

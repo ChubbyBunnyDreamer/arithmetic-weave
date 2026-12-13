@@ -2,7 +2,7 @@ import { Application, Container, DOMAdapter, WebWorkerAdapter } from 'pixi.js';
 import 'pixi.js/advanced-blend-modes';
 import type { FrameViewport, MeshScene } from './render';
 import { ArtworkMesh, ArtworkShader } from './pixi-mesh';
-import { meshCurveTolerance, rectangleMeshData } from './mesh-geometry';
+import { meshCurveTolerance } from './mesh-geometry';
 
 export type PixiMeshState = {
   id: string;
@@ -15,6 +15,7 @@ export type PixiMeshState = {
 
 export type PixiSceneState = {
   backgroundAttached: boolean;
+  backgroundMode: 'opaque-clear' | 'transparent-clear';
   backgroundPose: { rotation: number; twist: number };
   backgroundVertexCount: number;
   backgroundIndexCount: number;
@@ -25,19 +26,14 @@ export type PixiSceneState = {
 
 export class PixiArtwork {
   private readonly artwork = new Container();
-  private readonly background: ArtworkMesh;
   private readonly layers = new Container();
   private readonly meshById = new Map<string, ArtworkMesh>();
   private readonly shader = new ArtworkShader();
-  private readonly backgroundShader = new ArtworkShader();
   private camera: FrameViewport | null = null;
   private hasScene = false;
 
   private constructor(private readonly app: Application, private readonly canvas: OffscreenCanvas) {
-    this.background = new ArtworkMesh(rectangleMeshData('#000000', 1, 1), this.backgroundShader);
-    this.backgroundShader.setPose(0, 0);
-    this.backgroundShader.setCreationProgress(1);
-    this.artwork.addChild(this.background, this.layers);
+    this.artwork.addChild(this.layers);
     this.app.stage.addChild(this.artwork);
   }
 
@@ -71,12 +67,11 @@ export class PixiArtwork {
 
   draw(scene: MeshScene, width: number, height: number, background: string, creation = false, transparent = false,
         includeBackground = true): PixiSceneState {
-    // Keep an opaque, static background below blended artwork. It uses a
-    // separate shader so motion pose transforms never move or shear it.
-    if (includeBackground && !transparent) {
-      this.background.update(rectangleMeshData(background, width, height));
-      if (this.background.parent !== this.artwork) this.artwork.addChildAt(this.background, 0);
-    } else this.background.removeFromParent();
+    // The clear color is the only background. A separate background mesh can
+    // look like a stale static copy during a restart and is unnecessary work.
+    const opaqueBackground = includeBackground && !transparent;
+    this.app.renderer.background.color = transparent ? '#000000' : background;
+    this.app.renderer.background.alpha = opaqueBackground ? 1 : 0;
     const live = new Set<string>();
     for (let index = 0; index < scene.layers.length; index++) {
       const layer = scene.layers[index], meshData = layer.mesh;
@@ -117,8 +112,7 @@ export class PixiArtwork {
     // browsers. The detached meshes and their map entries are garbage-collected.
     this.layers.removeChildren();
     this.meshById.clear();
-    if (this.background.parent !== this.artwork) this.artwork.addChildAt(this.background, 0);
-    this.backgroundShader.setCreationProgress(1);
+    this.app.renderer.background.alpha = 0;
     this.shader.setCreationProgress(1);
     this.hasScene = false;
     this.app.render();
@@ -127,10 +121,11 @@ export class PixiArtwork {
 
   getSceneState(): PixiSceneState {
     return {
-      backgroundAttached: this.background.parent !== null,
-      backgroundPose: this.backgroundShader.getPose(),
-      backgroundVertexCount: this.background.geometry.getBuffer('aPosition').data.length / 2,
-      backgroundIndexCount: this.background.geometry.indexBuffer.data.length,
+      backgroundAttached: this.app.renderer.background.alpha > 0,
+      backgroundMode: this.app.renderer.background.alpha > 0 ? 'opaque-clear' : 'transparent-clear',
+      backgroundPose: { rotation: 0, twist: 0 },
+      backgroundVertexCount: 0,
+      backgroundIndexCount: 0,
       meshCount: this.meshById.size,
       layerIds: Array.from(this.meshById.keys()),
       meshes: Array.from(this.meshById, ([id, mesh]) => ({

@@ -34,6 +34,7 @@ async function instrumentSceneState(page: Page) {
 const sceneEvents = (page: Page) => page.evaluate<Array<{
   command: string;
   backgroundAttached: boolean;
+  backgroundMode: 'opaque-clear' | 'transparent-clear';
   backgroundPose: { rotation: number; twist: number };
   backgroundVertexCount: number;
   backgroundIndexCount: number;
@@ -52,8 +53,8 @@ const sceneEvents = (page: Page) => page.evaluate<Array<{
 function expectCompleteMeshes(event: Awaited<ReturnType<typeof sceneEvents>>[number], expectedIds: string[]) {
   expect(event.backgroundAttached).toBe(true);
   expect(event.backgroundPose).toEqual({ rotation: 0, twist: 0 });
-  expect(event.backgroundVertexCount).toBe(4);
-  expect(event.backgroundIndexCount).toBe(6);
+  expect(event.backgroundVertexCount).toBe(0);
+  expect(event.backgroundIndexCount).toBe(0);
   expect(event.meshCount).toBe(expectedIds.length);
   expect(event.layerIds).toEqual(expectedIds);
   expect(event.meshes.map(mesh => mesh.id)).toEqual(expectedIds);

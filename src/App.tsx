@@ -10,7 +10,7 @@ import PresetThumbnail from './components/PresetThumbnail';
 import StudioTutorial from './components/StudioTutorial';
 import { DraftInput, IconButton, Modal, Range, Section, Select, Toggle } from './components/Controls';
 import { useProject } from './hooks/useProject';
-import { createLayer, dimensions, PALETTES, serializeProject, CREATION_ANIMATION_SECONDS, type CreationAnimation, type Layer, type Locks, type Project } from './lib/model';
+import { createLayer, dimensions, PALETTES, serializeProject, type Layer, type Locks, type Project } from './lib/model';
 import { freshPreset, PRESETS, varyProject } from './lib/presets';
 import { Renderer } from './lib/worker-client';
 
@@ -35,10 +35,9 @@ export default function App() {
   const layer = project.layers.find(l => l.id === selected) ?? project.layers[0];
   const [playing, setPlaying] = useState(false);
   const [playbackRevision, setPlaybackRevision] = useState(0);
-  const [creation, setCreation] = useState<CreationAnimation | null>(null);
-  const creationTimer = useRef(0);
-  const creationReadyToken = useRef(0);
   const hasVisibleAutomaton = project.layers.some(l => l.visible && l.opacity > 0 && hasAutomaton(l.relations));
+  const hasVisibleArtwork = project.layers.some(l => l.visible && l.opacity > 0
+    && l.relations.some(relation => relation.kind === 'source' && relation.enabled));
   const presentedTime = useRef<number | null>(null);
   const [presentedGeneration, setPresentedGeneration] = useState(automatonGeneration(project.motion.time));
   const elapsed = useRef(project.motion.time);
@@ -49,21 +48,20 @@ export default function App() {
   }, []);
   const clock = useRef(project.motion.time);
   const [editSession, resetDrafts] = useState(0);
-  const stopCreation = useCallback(() => {
-    clearTimeout(creationTimer.current);
-    creationTimer.current = 0;
-    setCreation(null);
-  }, []);
-  // The reveal clock starts only after the new seed's full-detail scene is
-  // available. A slow preset therefore still gets its complete slow reveal.
-  const handleCreationScene = useCallback((current: CreationAnimation) => {
-    if (creationReadyToken.current === current.token) return;
-    creationReadyToken.current = current.token;
-    clearTimeout(creationTimer.current);
-    creationTimer.current = window.setTimeout(() => setCreation(null), CREATION_ANIMATION_SECONDS * 1000);
-  }, []);
-  const undoProject = useCallback(() => { setPlaying(false); stopCreation(); const p = goBack(); resetDrafts(n => n + 1); clock.current = p.motion.time; updatePlayhead(p.motion.time); }, [goBack, updatePlayhead, stopCreation]);
-  const redoProject = useCallback(() => { setPlaying(false); stopCreation(); const p = goForward(); resetDrafts(n => n + 1); clock.current = p.motion.time; updatePlayhead(p.motion.time); }, [goForward, updatePlayhead, stopCreation]);
+  const undoProject = useCallback(() => {
+    setPlaying(false);
+    const previous = goBack();
+    resetDrafts(count => count + 1);
+    clock.current = previous.motion.time;
+    updatePlayhead(previous.motion.time);
+  }, [goBack, updatePlayhead]);
+  const redoProject = useCallback(() => {
+    setPlaying(false);
+    const next = goForward();
+    resetDrafts(count => count + 1);
+    clock.current = next.motion.time;
+    updatePlayhead(next.motion.time);
+  }, [goForward, updatePlayhead]);
   const [tab, setTab] = useState<'design' | 'motion'>('design');
   const [mobilePanel, setMobilePanel] = useState(false);
   const controlsButton = useRef<HTMLButtonElement>(null);
@@ -97,7 +95,6 @@ export default function App() {
   useEffect(() => { clock.current = project.motion.time; updatePlayhead(project.motion.time); }, [project.motion.time, updatePlayhead]);
   useEffect(() => { setLayerPage(page => Math.min(page, Math.max(0, Math.ceil(project.layers.length / 20) - 1))); }, [project.layers.length]);
   useEffect(() => { if (!toast) return; const id = setTimeout(() => setToast(''), 6000); return () => clearTimeout(id); }, [toast]);
-  useEffect(() => () => clearTimeout(creationTimer.current), []);
 
   const patchLayer = (patch: Partial<Layer>) => edit(p => ({ ...p, layers: p.layers.map(l => l.id === layer.id ? { ...l, ...patch } : l) }));
   const patchMotion = (patch: Partial<Project['motion']>) => edit(p => ({ ...p, motion: { ...p.motion, ...patch } }));
@@ -132,18 +129,30 @@ export default function App() {
     resetPlayhead(time);
     patchMotion({ time });
   };
-  // Restart is a playback-clock transition, not a project transition. While
-  // playing, mutating the project would momentarily pause/restore the GPU path
-  // and could expose stale camera transforms. A revision token lets Artboard
-  // reset its animation clocks and reveal state without cloning the scene.
+  const normalizeBreathingMotion = useCallback(() => {
+    // Automata keep their discrete generation animation. Every other preset
+    // receives the selected build-then-breathe presentation.
+    const breathe = !hasVisibleAutomaton;
+    if (!project.motion.rotate && (!breathe || project.motion.twist)) return;
+    edit(current => ({ ...current, motion: {
+      ...current.motion,
+      rotate: false,
+      twist: breathe ? true : current.motion.twist,
+      amplitude: Math.max(current.motion.amplitude, breathe ? 0.35 : 0),
+    }}));
+  }, [edit, hasVisibleAutomaton, project.motion.rotate, project.motion.twist]);
+  // Restart is a playback-clock transition. It resumes playback from the
+  // incremental build and does not clone the current project or scene.
   const restartAnimation = useCallback(() => {
+    if (!hasVisibleArtwork) return;
     presentedTime.current = null;
     clock.current = 0;
     updatePlayhead(0);
     setPresentedGeneration(0);
     setPlaybackRevision(revision => revision + 1);
-    if (!playing) patchMotion({ time: 0 });
-  }, [patchMotion, playing, updatePlayhead]);
+    normalizeBreathingMotion();
+    setPlaying(true);
+  }, [hasVisibleArtwork, normalizeBreathingMotion, updatePlayhead]);
   const changeSeed = (seed: number) => {
     setPlaying(false);
     presentedTime.current = null;
@@ -151,12 +160,6 @@ export default function App() {
     const resetGeneration = project.layers.some(l => hasAutomaton(l.relations));
     if (resetGeneration) resetPlayhead(0);
     edit(p => ({ ...p, seed, motion: { ...p.motion, rotate: false, ...(resetGeneration ? { time: 0 } : {}) }}));
-  };
-  const generateImage = () => {
-    const seed = nextSeed();
-    clearTimeout(creationTimer.current);
-    setCreation(previous => ({ seed, token: (previous?.token ?? 0) + 1 }));
-    changeSeed(seed);
   };
   const pause = () => {
     // Keep playback state and the captured playhead in one React commit so the
@@ -170,20 +173,10 @@ export default function App() {
   };
   const togglePlayback = () => {
     if (playing) { pause(); return; }
-    stopCreation();
-    // “Bring it to life” means procedural generation, not a spinning canvas.
-    // Legacy projects may contain rotation; starting playback always disables it.
-    // If no procedural source is configured, enable a gentle breathing twist.
-    const needsProceduralMotion = !hasVisibleAutomaton && !project.motion.twist &&
-      !project.layers.some(l => hasRelationAnimation(l.relations));
-    if (project.motion.rotate || needsProceduralMotion) {
-      edit(current => ({ ...current, motion: {
-        ...current.motion,
-        rotate: false,
-        twist: true,
-        amplitude: Math.max(current.motion.amplitude, 0.35),
-      }}));
-    }
+    if (!hasVisibleArtwork) return;
+    // Animation is build-then-breathe only. Legacy rotation is disabled so the
+    // canvas can never spin during presentation.
+    normalizeBreathingMotion();
     presentedTime.current = null;
     setPresentedGeneration(automatonGeneration(project.motion.time));
     setPlaying(true);
@@ -202,7 +195,7 @@ export default function App() {
   }, [save, undoProject, redoProject]);
 
   const load = (p: Project, presetId?: string) => {
-    resetDrafts(n => n + 1); setLoadedPresetId(presetId); setLayerPage(0); stopCreation(); setProjectRevision(revision => revision + 1);
+    resetDrafts(n => n + 1); setLoadedPresetId(presetId); setLayerPage(0); setProjectRevision(revision => revision + 1);
     setPlaying(false); clock.current = p.motion.time; updatePlayhead(p.motion.time); edit(structuredClone(p)); setSelected(p.layers[0].id);
   };
   const importFile = async (file?: File) => {
@@ -223,7 +216,7 @@ export default function App() {
   };
   const makeVariation = (gentle: boolean) => {
     if (Object.values(locks).every(Boolean)) { notify('Unlock a parameter group to create a variation.'); return; }
-    setPlaying(false); stopCreation(); clock.current = 0; updatePlayhead(0); edit(varyProject(snapshot(), nextSeed(), locks, gentle));
+    setPlaying(false); clock.current = 0; updatePlayhead(0); edit(varyProject(snapshot(), nextSeed(), locks, gentle));
   };
   const savePreset = () => { if (playing) pause(); setModal('savePreset'); };
   const exportArtwork = async (format = exportFormat, target = snapshot(), close = true) => {
@@ -266,9 +259,8 @@ export default function App() {
         <div className="stage" style={{ '--art-background': project.background } as React.CSSProperties}>
           <div className="stage-caption"><span className="eyebrow">THE BEAUTY BETWEEN NUMBERS</span><span className="stage-subtitle">A little structure. Infinite possibility.</span></div>
           <div className="stage-format"><span>{project.aspect === 'square' ? '1:1' : project.aspect === 'portrait' ? '3:4' : '4:3'}</span><Square size={12} /></div>
-          <Artboard key={ready ? 'ready' : 'restoring'} creation={creation} editing={editing} onNotices={updateNotices} project={project} playing={playing} playbackRevision={playbackRevision} clock={clock} presentedTime={presentedTime} onError={message => { stopCreation(); notify(message); }} onFrame={updatePlayhead} onAutomatonFrame={onAutomatonFrame} onCreationScene={handleCreationScene} projectRevision={projectRevision} />
+          <Artboard key={ready ? 'ready' : 'restoring'} editing={editing} onNotices={updateNotices} project={project} playing={playing} playbackRevision={playbackRevision} clock={clock} presentedTime={presentedTime} onError={message => { notify(message); }} onFrame={updatePlayhead} onAutomatonFrame={onAutomatonFrame} projectRevision={projectRevision} />
           <div className="stage-footnote"><span className="formula-label">{visiblePrimes.length ? visiblePrimes.map(p => `p ${p}`).join(' / ') : project.layers.some(l => l.visible) ? 'Procedural field' : 'All layers hidden'}</span><span>{project.layers.filter(l => l.visible).length} {project.layers.filter(l => l.visible).length === 1 ? 'layer' : 'layers'} · seed {project.seed}</span></div>
-          <button className="play-button" onClick={generateImage} aria-label="Generate image" title="Generate a new procedural image"><Sparkles size={16} /><span>Generate image</span></button>
         </div>
 
         <div className="preset-tray"><div className="tray-heading"><span className="eyebrow">A PLACE TO BEGIN</span><div className="tray-actions"><button onClick={() => setModal('help')}>Tutorial <CircleHelp size={13} /></button><button onClick={() => setModal('gallery')}>Explore presets <Plus size={12} /></button></div></div><div className="preset-strip">{PRESETS.map((p, index) => <button key={p.id} className={`preset-card ${activePreset === p.id ? 'selected' : ''}`} onClick={() => load(freshPreset(index))} aria-label={`Load ${p.project.name} preset`}><div className="preset-image"><PresetThumbnail project={p.project} paused={playing || editing || !ready} />{activePreset === p.id && <span className="preset-selected"><Check size={10} /></span>}</div><span>{p.project.name}</span><small>{p.category}</small></button>)}</div></div>
@@ -332,7 +324,7 @@ export default function App() {
               min={0} max={LAST_AUTOMATON_GENERATION} step={1} begin={begin} end={end}
               onChange={generation => seek(generation / AUTOMATON_GENERATIONS_PER_SECOND)} />
           </div>}
-          <div className="motion-buttons"><button className="button primary" onClick={togglePlayback}>{playing ? <Pause size={16} /> : <Play size={16} />}{playing ? 'Pause' : 'Play animation'}</button><IconButton label="Restart animation" onClick={restartAnimation}><RotateCcw size={17} /></IconButton></div><p className="panel-hint">Animate individual relation parameters using their wave buttons in Design. Pause at a moment you love, then export it as a full-resolution image. Playback incrementally builds a lighter GPU mesh, then breathes it with shader transforms. Pausing restores the full-detail composition for export.</p></div>}
+          <div className="motion-buttons"><button className="button primary" onClick={togglePlayback} disabled={!hasVisibleArtwork}>{playing ? <Pause size={16} /> : <Play size={16} />}{playing ? 'Pause' : 'Play animation'}</button><IconButton label="Restart animation" onClick={restartAnimation} disabled={!hasVisibleArtwork}><RotateCcw size={17} /></IconButton></div><p className="panel-hint">Animate individual relation parameters using their wave buttons in Design. Pause at a moment you love, then export it as a full-resolution image. Playback incrementally builds a lighter GPU mesh, then breathes it with shader transforms. Pausing restores the full-detail composition for export.</p></div>}
         </div>
         <div className="variation-panel"><div className="variation-label"><span className="eyebrow">LEAVE ROOM FOR CHANCE</span><Sparkles size={13} /></div><div className="variation-buttons"><button className="button primary" onClick={() => makeVariation(false)}><Shuffle size={15} /> New composition</button><button className="button secondary" onClick={() => makeVariation(true)} title="Make a gentle variation"><Sparkles size={15} /> Mutate</button></div><div className="locks"><span>Keep</span>{(['structure', 'geometry', 'colors'] as const).map(key => <button key={key} className={locks[key] ? 'locked' : ''} aria-pressed={locks[key]} title={`${locks[key] ? 'Unlock' : 'Lock'} ${key} during randomization`} onClick={() => setLocks(v => ({ ...v, [key]: !v[key] }))}>{locks[key] ? <LockKeyhole size={10} /> : <UnlockKeyhole size={10} />}{key === 'colors' ? 'color' : key}</button>)}</div></div>
       </aside>
