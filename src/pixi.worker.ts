@@ -5,7 +5,7 @@ import type { FrameViewport, MeshScene } from './lib/render';
 type View = { camera: FrameViewport; rotation: number; twist: number };
 export type PixiCommand = { type: 'init'; canvas: OffscreenCanvas; preserveDrawingBuffer?: boolean }
   | ({ type: 'view' } & View)
-  | ({ type: 'draw'; scene: MeshScene; width: number; height: number; background: string; creation?: boolean } & View)
+  | ({ type: 'draw'; scene: MeshScene; width: number; height: number; background: string; creation?: boolean; backgroundVisible?: boolean } & View)
   | { type: 'clear' }
   | ({ type: 'export'; scene: MeshScene; width: number; height: number; background: string; transparent?: boolean } & View)
   | { type: 'creation'; progress: number }
@@ -32,7 +32,8 @@ worker.onmessage = async ({ data }: MessageEvent<PixiCommand & { id: number }>) 
     }
     else {
       artwork.setView(data.camera, data.rotation, data.twist, false);
-      artwork.draw(data.scene, data.width, data.height, data.background, data.creation === true);
+      artwork.draw(data.scene, data.width, data.height, data.background, data.creation === true, false,
+        data.backgroundVisible !== false);
     }
     worker.postMessage({ id });
   } catch (error) {

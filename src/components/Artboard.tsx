@@ -525,7 +525,7 @@ export default function Artboard({ project, creation, playing, editing, clock, p
     const restoreFullGpu = async () => {
       const geometry = await engine.drawGeometry(recipe, poseTime, 1);
       if (stopped || !geometry) { if (!geometry) disableGpu.current(); return; }
-      await gpu!.draw(geometry, artWidth, artHeight, background, poseTime * speed);
+      await gpu!.draw(geometry, artWidth, artHeight, background, poseTime * speed, false, false);
       if (stopped) return;
       gpu!.canvas.hidden = false;
       setShowGpu(true);
@@ -580,7 +580,7 @@ export default function Artboard({ project, creation, playing, editing, clock, p
             const geometry = await engine.drawGeometry(recipe, geometryTime, activeQuality, view);
             if (stopped || (animatedPlayback && document.hidden)) return;
             if (!geometry) { disableGpu.current(); return; }
-            await gpu.draw(geometry, artWidth, artHeight, background, rotation, gpuRevealMotion);
+            await gpu.draw(geometry, artWidth, artHeight, background, rotation, gpuRevealMotion, false);
             if (stopped) return;
             const empty = cropped ? (pose?.recipe === recipe && pose.empty && geometry.empty) : geometry.empty;
             pose = { recipe, time: geometryTime, quality: activeQuality, cropped, empty, notices: geometry.notices };
@@ -747,7 +747,7 @@ export default function Artboard({ project, creation, playing, editing, clock, p
         if (stopped) return;
         if (!geometry) { showVector(); disableGpu.current(); return; }
         gpu.setCamera(activeCamera.current.viewport);
-        await gpu.draw(geometry, artWidth, artHeight, background, 0, true);
+        await gpu.draw(geometry, artWidth, artHeight, background, 0, true, false);
         if (stopped) return;
         gpu.canvas.hidden = false;
         setShowGpu(true);

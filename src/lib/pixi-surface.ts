@@ -63,13 +63,15 @@ export class PixiSurface {
     this.flushView();
   }
 
-  async draw(scene: MeshScene, width: number, height: number, background: string, rotation: number, creation = false) {
+  async draw(scene: MeshScene, width: number, height: number, background: string, rotation: number,
+              creation = false, backgroundVisible = true) {
     if (!this.camera) throw new Error('The WebGL viewport is unavailable.');
     this.rotation = rotation;
     this.twist = 0;
     this.onPresented = undefined;
     this.redraw = false;
-    await this.send({ type: 'draw', scene, width, height, background, rotation, twist: this.twist, camera: this.camera, creation },
+    await this.send({ type: 'draw', scene, width, height, background, rotation, twist: this.twist, camera: this.camera,
+      creation, backgroundVisible },
       scene.layers.flatMap(layer => [
         layer.mesh.positions.buffer, layer.mesh.colors.buffer, layer.mesh.orders.buffer, layer.mesh.indices.buffer,
       ]));

@@ -47,8 +47,12 @@ export class PixiArtwork {
     if (render && this.hasScene) this.app.render();
   }
 
-  draw(scene: MeshScene, width: number, height: number, background: string, creation = false, transparent = false) {
-    this.background.visible = !transparent;
+  draw(scene: MeshScene, width: number, height: number, background: string, creation = false, transparent = false,
+        backgroundVisible = true) {
+    // The editor stage already supplies the project background. Rendering it
+    // again in the GPU preview makes the background rectangle follow the motion
+    // pose and appear as an unwanted overlay. Exports still need the rectangle.
+    this.background.visible = backgroundVisible && !transparent;
     if (!transparent) this.background.update(rectangleMeshData(background, width, height));
     const live = new Set<string>();
     for (let index = 0; index < scene.layers.length; index++) {

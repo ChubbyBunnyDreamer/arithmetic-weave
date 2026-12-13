@@ -121,6 +121,9 @@ test('renders, animates, and zooms one native PixiJS surface', async ({ page }) 
         document.documentElement.dataset.viewRequests =
           String(Number(document.documentElement.dataset.viewRequests ?? 0) + 1);
       }
+      if (message?.type === 'draw') {
+        document.documentElement.dataset.lastBackgroundVisible = String(message.backgroundVisible === true);
+      }
       return Reflect.apply(post, this, [message, ...args]);
     };
   });
@@ -164,6 +167,7 @@ test('renders, animates, and zooms one native PixiJS surface', async ({ page }) 
   expect(updatedCreationMessages).toBeGreaterThan(creationMessages);
   expect(updatedCreationMessages).toBeLessThanOrEqual(creationMessages + 60);
   expect(await root.getAttribute('data-bitmap-requests')).toBeNull();
+  await expect(root).toHaveAttribute('data-last-background-visible', 'false');
   await expect.poll(() => canvas.evaluate((surface: HTMLCanvasElement) => {
     return surface.width === Math.round(surface.clientWidth * devicePixelRatio)
       && surface.height === Math.round(surface.clientHeight * devicePixelRatio);
