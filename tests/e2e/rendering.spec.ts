@@ -578,13 +578,18 @@ test('generate image uses a smooth GPU creation reveal without dropping detail',
   expect(await paths.count()).toBe(detailCount);
 });
 
-test('hides stale GPU artwork while switching presets during motion playback', async ({ page }) => {
+test('hides stale GPU artwork while switching presets during motion playback', async ({ page, isMobile }) => {
+  test.skip(isMobile, 'The mobile transition is covered by the desktop GPU path.');
   await page.addInitScript(() => {
     const post = Worker.prototype.postMessage;
     Worker.prototype.postMessage = function(message, ...args) {
       if (message?.type === 'draw' && message.scene) {
         document.documentElement.dataset.drawLayerIds =
           message.scene.layers.map((layer: { id: string }) => layer.id).join(',');
+      }
+      if (message?.type === 'clear') {
+        document.documentElement.dataset.gpuClears =
+          String(Number(document.documentElement.dataset.gpuClears ?? 0) + 1);
       }
       return Reflect.apply(post, this, [message, ...args]);
     };
@@ -600,6 +605,15 @@ test('hides stale GPU artwork while switching presets during motion playback', a
   await expect(page.getByLabel('Project name')).toHaveValue('Solar bloom');
   await expect(canvas).toBeHidden();
   await expect(page.locator('.artwork path')).toHaveCount(0);
+  await expect(page.locator('html')).toHaveAttribute('data-draw-layer-ids', 'solar-a,solar-b');
+  await expect(canvas).toBeVisible();
+
+  // Reproduce the reported Motion-tab sequence: after switching, immediately
+  // start the selected preset's animation. It must use Solar's mesh, not the
+  // previous Verdant mesh retained by the GPU worker.
+  await page.locator('.motion-buttons').getByRole('button', { name: 'Play animation', exact: true }).click();
+  await page.waitForTimeout(1000);
+  await expect(page.getByLabel('Project name')).toHaveValue('Solar bloom');
   await expect(page.locator('html')).toHaveAttribute('data-draw-layer-ids', 'solar-a,solar-b');
   await expect(canvas).toBeVisible();
 });

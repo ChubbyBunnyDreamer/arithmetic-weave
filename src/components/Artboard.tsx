@@ -242,7 +242,10 @@ export default function Artboard({ project, creation, playing, editing, clock, p
     snapshotVisibleRef.current = false;
     if (snapshotCanvas.current) snapshotCanvas.current.hidden = true;
     if (canvas.current) canvas.current.hidden = true;
-    if (gpu) gpu.canvas.hidden = true;
+    if (gpu) {
+      gpu.canvas.hidden = true;
+      gpu.clear();
+    }
     if (vectorSvg.current) vectorSvg.current.style.display = 'none';
     setScene(null);
     setShowFrame(false);

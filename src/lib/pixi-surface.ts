@@ -43,6 +43,11 @@ export class PixiSurface {
     return reply.blob;
   }
 
+  clear() {
+    if (this.disposed) return;
+    void this.send({ type: 'clear' });
+  }
+
   setCamera(camera: Camera, resolutionScale = 1) {
     this.camera = { ...camera, density: (devicePixelRatio || 1) * Math.max(0.5, Math.min(1, resolutionScale)) };
     this.redraw = true;

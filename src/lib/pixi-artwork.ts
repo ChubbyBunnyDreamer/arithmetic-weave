@@ -83,6 +83,15 @@ export class PixiArtwork {
     this.hasScene = true;
   }
 
+  clear() {
+    for (const mesh of this.meshById.values()) mesh.destroy({ children: true });
+    this.meshById.clear();
+    this.layers.removeChildren();
+    this.shader.setCreationProgress(1);
+    this.hasScene = false;
+    this.app.render();
+  }
+
   finishCreation() {
     this.shader.setCreationProgress(1);
     this.app.render();
