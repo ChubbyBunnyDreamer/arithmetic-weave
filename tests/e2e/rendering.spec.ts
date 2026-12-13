@@ -598,7 +598,8 @@ test('pans an in-flight animation at 400% and discards obsolete frames on zoom a
   await expect(canvas).toBeHidden();
 });
 
-test('culls offscreen preview strokes within raster antialiasing tolerance', async ({ page }) => {
+test('culls offscreen preview strokes within raster antialiasing tolerance', async ({ page, isMobile }) => {
+  test.skip(isMobile, 'The CPU-heavy raster benchmark is covered on desktop.');
   await page.goto('/');
   const result = await page.evaluate(async () => {
     const renderPath = '/src/lib/render.ts', presetsPath = '/src/lib/presets.ts', svgPath = '/src/lib/svg.ts';
