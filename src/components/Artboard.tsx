@@ -26,13 +26,12 @@ function anchoredView(start: View, factor: number, from: Point, to: Point = from
   return { zoom, x: to.x - (from.x - start.x) * ratio, y: to.y - (from.y - start.y) * ratio };
 }
 
-export default function Artboard({ project, creation, playing, editing, clock, presentedTime, onError, onFrame, onAutomatonFrame, onCreationScene, onNotices }: {
+export default function Artboard({ project, creation, playing, editing, clock, presentedTime, onError, onFrame, onAutomatonFrame, onCreationScene, onNotices, projectRevision = 0 }: {
   project: Project; creation: CreationAnimation | null; playing: boolean; editing: boolean; clock: MutableRefObject<number>;
   presentedTime: MutableRefObject<number | null>;
   onError: (message: string) => void; onFrame: (time: number) => void;
   onAutomatonFrame: (time: number, finished: boolean) => void; onCreationScene: (creation: CreationAnimation) => void;
-  onAnimationComplete?: () => void;
-  onNotices?: (notices: Record<string, string>) => void;
+  onNotices?: (notices: Record<string, string>) => void; projectRevision?: number;
 }) {
   const host = useRef<HTMLDivElement>(null), renderer = useRef<Renderer | null>(null);
   const [size, setSize] = useState<[number, number]>([600, 600]);
@@ -233,6 +232,24 @@ export default function Artboard({ project, creation, playing, editing, clock, p
     if (!creation || scene?.seed !== creation.seed || gpu) return;
     onCreationScene(creation);
   }, [creation, scene, onCreationScene]);
+  // A preset load must not leave the previous GPU mesh visible while the new
+  // recipe is building. Hide every old surface synchronously; the renderer
+  // effect will reveal only geometry belonging to the loaded project.
+  const seenProjectRevision = useRef(projectRevision);
+  useLayoutEffect(() => {
+    if (seenProjectRevision.current === projectRevision) return;
+    seenProjectRevision.current = projectRevision;
+    snapshotVisibleRef.current = false;
+    if (snapshotCanvas.current) snapshotCanvas.current.hidden = true;
+    if (canvas.current) canvas.current.hidden = true;
+    if (gpu) gpu.canvas.hidden = true;
+    if (vectorSvg.current) vectorSvg.current.style.display = 'none';
+    setScene(null);
+    setShowFrame(false);
+    setShowGpu(false);
+    setRendering(true);
+    setProgress('Loading the selected preset…');
+  }, [projectRevision, gpu]);
   useEffect(() => {
     if (!showFrame && !showGpu) return;
     snapshotVisibleRef.current = false;
@@ -427,6 +444,10 @@ export default function Artboard({ project, creation, playing, editing, clock, p
   const rasterPlayback = !gpu && playing && (changesWithTime || (rotating && activeCamera.current.zoom >= 2 && participates.length > 0));
   const animatedPlayback = rasterPlayback || (gpu !== null && playing && (gpuGeometryAnimation || gpuStaticTransform));
   const gpuPlayback = playing && gpu !== null;
+  const sceneQualityRef = useRef(sceneQuality);
+  const resolutionScaleRef = useRef(resolutionScale);
+  sceneQualityRef.current = sceneQuality;
+  resolutionScaleRef.current = resolutionScale;
   const observeRenderTime = useCallback((elapsed: number) => {
     const samples = renderSamples.current;
     samples.push(elapsed);
@@ -436,18 +457,18 @@ export default function Artboard({ project, creation, playing, editing, clock, p
       slowFrames.current++; fastFrames.current = 0;
       if (slowFrames.current >= 3) {
         slowFrames.current = 0;
-        if (sceneQuality < 4) setSceneQuality(Math.min(4, sceneQuality * 1.5));
-        else if (resolutionScale > 0.5) setResolutionScale(Math.max(0.5, resolutionScale * 0.75));
+        if (sceneQualityRef.current < 4) setSceneQuality(Math.min(4, sceneQualityRef.current * 1.5));
+        else if (resolutionScaleRef.current > 0.5) setResolutionScale(Math.max(0.5, resolutionScaleRef.current * 0.75));
       }
     } else if (median < 14) {
       fastFrames.current++; slowFrames.current = 0;
       if (fastFrames.current >= 30) {
         fastFrames.current = 0;
-        if (resolutionScale < 1) setResolutionScale(Math.min(1, resolutionScale / 0.75));
-        else if (sceneQuality > 1) setSceneQuality(Math.max(1, sceneQuality / 1.25));
+        if (resolutionScaleRef.current < 1) setResolutionScale(Math.min(1, resolutionScaleRef.current / 0.75));
+        else if (sceneQualityRef.current > 1) setSceneQuality(Math.max(1, sceneQualityRef.current / 1.25));
       }
     }
-  }, [sceneQuality, resolutionScale]);
+  }, []);
   // Preview playback may adapt; exports and the settled still always use full detail.
   // Dense twist-only presets animate a shader pose over a static mesh. Use a
   // coarser mesh during that motion, then restore the exact paused composition.
@@ -483,7 +504,10 @@ export default function Artboard({ project, creation, playing, editing, clock, p
       const result = await engine.render({ type: 'preview', project: recipe, width: artWidth, height: artHeight, time, quality: activeQuality },
         rasterPlayback ? undefined : message => { if (!stopped) setProgress(message); });
       if (stopped || !result.scene) return;
-      if (!rasterPlayback) settled.current = { recipe, time, quality: activeQuality, scene: result.scene };
+      if (!rasterPlayback) {
+        settled.current = { recipe, time, quality: activeQuality, scene: result.scene };
+        if (vectorSvg.current) vectorSvg.current.style.display = 'block';
+      }
       else {
         rotationGroup.current?.setAttribute('transform', `rotate(${time * speed} ${artWidth / 2} ${artHeight / 2})`);
         presentedTime.current = time;
@@ -498,10 +522,6 @@ export default function Artboard({ project, creation, playing, editing, clock, p
     // Pausing after GPU playback must restore full detail on the visible GPU
     // surface. Otherwise the last lower-detail reveal frame would remain.
     const restoreFullGpu = async () => {
-      // Let an immediately following restart/export cancel this restore before
-      // it allocates a second full-detail mesh.
-      await new Promise(resolve => window.setTimeout(resolve, 250));
-      if (stopped) return;
       const geometry = await engine.drawGeometry(recipe, poseTime, 1);
       if (stopped || !geometry) { if (!geometry) disableGpu.current(); return; }
       await gpu!.draw(geometry, artWidth, artHeight, background, poseTime * speed);

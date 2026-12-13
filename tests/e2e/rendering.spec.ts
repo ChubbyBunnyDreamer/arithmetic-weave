@@ -578,6 +578,32 @@ test('generate image uses a smooth GPU creation reveal without dropping detail',
   expect(await paths.count()).toBe(detailCount);
 });
 
+test('hides stale GPU artwork while switching presets during motion playback', async ({ page }) => {
+  await page.addInitScript(() => {
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function(message, ...args) {
+      if (message?.type === 'draw' && message.scene) {
+        document.documentElement.dataset.drawLayerIds =
+          message.scene.layers.map((layer: { id: string }) => layer.id).join(',');
+      }
+      return Reflect.apply(post, this, [message, ...args]);
+    };
+  });
+  await page.goto('/');
+  await page.locator('.artwork path').first().waitFor();
+  await playAnimation(page);
+  const canvas = page.locator('.artwork-gpu');
+  await canvas.waitFor({ state: 'visible' });
+  await expect(page.locator('html')).toHaveAttribute('data-draw-layer-ids', 'verdant-a,verdant-b');
+
+  await page.getByRole('button', { name: 'Load Solar bloom preset', exact: true }).click();
+  await expect(page.getByLabel('Project name')).toHaveValue('Solar bloom');
+  await expect(canvas).toBeHidden();
+  await expect(page.locator('.artwork path')).toHaveCount(0);
+  await expect(page.locator('html')).toHaveAttribute('data-draw-layer-ids', 'solar-a,solar-b');
+  await expect(canvas).toBeVisible();
+});
+
 test('pans an in-flight animation at 400% and discards obsolete frames on zoom and pause', async ({ page }) => {
   await page.addInitScript(() => {
     const getContext = HTMLCanvasElement.prototype.getContext;

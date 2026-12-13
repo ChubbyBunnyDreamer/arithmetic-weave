@@ -80,6 +80,7 @@ export default function App() {
   const [locks, setLocks] = useState<Locks>({ structure: false, geometry: false, colors: false });
   const [exportSize, setExportSize] = useState(2048), [transparent, setTransparent] = useState(false), [exporting, setExporting] = useState(false);
   const [loadedPresetId, setLoadedPresetId] = useState<string>();
+  const [projectRevision, setProjectRevision] = useState(0);
   const [notices, setNotices] = useState<Record<string, string>>({});
   const [layerPage, setLayerPage] = useState(0);
   const [exportFormat, setExportFormat] = useState<'svg' | 'export'>('svg');
@@ -144,7 +145,12 @@ export default function App() {
     setCreation(previous => ({ seed, token: (previous?.token ?? 0) + 1 }));
     changeSeed(seed);
   };
-  const pause = () => seek(captureTime(project.motion.time));
+  const pause = () => {
+    // Keep playback state and the captured playhead in one React commit so the
+    // GPU renderer cannot restore full detail twice from split state updates.
+    const time = captureTime(project.motion.time);
+    flushSync(() => seek(time));
+  };
   const onAutomatonFrame = (time: number, finished: boolean) => {
     setPresentedGeneration(automatonGeneration(time));
     if (playing && finished) seek(time);
@@ -183,7 +189,7 @@ export default function App() {
   }, [save, undoProject, redoProject]);
 
   const load = (p: Project, presetId?: string) => {
-    resetDrafts(n => n + 1); setLoadedPresetId(presetId); setLayerPage(0); stopCreation();
+    resetDrafts(n => n + 1); setLoadedPresetId(presetId); setLayerPage(0); stopCreation(); setProjectRevision(revision => revision + 1);
     setPlaying(false); clock.current = p.motion.time; updatePlayhead(p.motion.time); edit(structuredClone(p)); setSelected(p.layers[0].id);
   };
   const importFile = async (file?: File) => {
@@ -247,7 +253,7 @@ export default function App() {
         <div className="stage" style={{ '--art-background': project.background } as React.CSSProperties}>
           <div className="stage-caption"><span className="eyebrow">THE BEAUTY BETWEEN NUMBERS</span><span className="stage-subtitle">A little structure. Infinite possibility.</span></div>
           <div className="stage-format"><span>{project.aspect === 'square' ? '1:1' : project.aspect === 'portrait' ? '3:4' : '4:3'}</span><Square size={12} /></div>
-          <Artboard key={ready ? 'ready' : 'restoring'} creation={creation} editing={editing} onNotices={updateNotices} project={project} playing={playing} clock={clock} presentedTime={presentedTime} onError={message => { stopCreation(); notify(message); }} onFrame={updatePlayhead} onAutomatonFrame={onAutomatonFrame} onCreationScene={handleCreationScene} />
+          <Artboard key={ready ? 'ready' : 'restoring'} creation={creation} editing={editing} onNotices={updateNotices} project={project} playing={playing} clock={clock} presentedTime={presentedTime} onError={message => { stopCreation(); notify(message); }} onFrame={updatePlayhead} onAutomatonFrame={onAutomatonFrame} onCreationScene={handleCreationScene} projectRevision={projectRevision} />
           <div className="stage-footnote"><span className="formula-label">{visiblePrimes.length ? visiblePrimes.map(p => `p ${p}`).join(' / ') : project.layers.some(l => l.visible) ? 'Procedural field' : 'All layers hidden'}</span><span>{project.layers.filter(l => l.visible).length} {project.layers.filter(l => l.visible).length === 1 ? 'layer' : 'layers'} · seed {project.seed}</span></div>
           <button className="play-button" onClick={generateImage} aria-label="Generate image" title="Generate a new procedural image"><Sparkles size={16} /><span>Generate image</span></button>
         </div>
