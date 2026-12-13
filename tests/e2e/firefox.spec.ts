@@ -105,6 +105,28 @@ test('Firefox GPU motion regression keeps shader-linked artwork visible', async 
   const switched = await canvas.screenshot();
   expect(switched.equals(breathingEnd)).toBe(false);
 
+  // Firefox wheel/button zoom must not leave a compositor transform on top of
+  // the live worker render. That stale transform was able to blank the artwork.
+  for (let index = 0; index < 8; index++) await page.getByRole('button', { name: 'Zoom in', exact: true }).click();
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  await expect(canvas).toBeVisible();
+  await expect(canvas).toHaveCSS('transform', 'none');
+  const zoomedIn = await canvas.screenshot();
+  for (let index = 0; index < 8; index++) await page.getByRole('button', { name: 'Zoom out', exact: true }).click();
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  await expect(canvas).toBeVisible();
+  await expect(canvas).toHaveCSS('transform', 'none');
+  const zoomedOut = await canvas.screenshot();
+  expect(zoomedOut.equals(zoomedIn)).toBe(false);
+
+  await page.getByRole('button', { name: 'Restart animation', exact: true }).click();
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  await expect(canvas).toBeVisible();
+  await expect(canvas).toHaveCSS('transform', 'none');
+  await expect.poll(() => page.locator('.artwork-gpu').count()).toBe(1);
+  const restarted = await canvas.screenshot();
+  expect(restarted.equals(zoomedOut)).toBe(false);
+
   const shaderFailures = consoleMessages.filter(message =>
     /Could not initialize shader|is not linkable|current program is not linked/i.test(message));
   expect(shaderFailures).toEqual([]);

@@ -26,8 +26,8 @@ function anchoredView(start: View, factor: number, from: Point, to: Point = from
   return { zoom, x: to.x - (from.x - start.x) * ratio, y: to.y - (from.y - start.y) * ratio };
 }
 
-export default function Artboard({ project, creation, playing, editing, clock, presentedTime, onError, onFrame, onAutomatonFrame, onCreationScene, onNotices, projectRevision = 0 }: {
-  project: Project; creation: CreationAnimation | null; playing: boolean; editing: boolean; clock: MutableRefObject<number>;
+export default function Artboard({ project, creation, playing, editing, playbackRevision = 0, clock, presentedTime, onError, onFrame, onAutomatonFrame, onCreationScene, onNotices, projectRevision = 0 }: {
+  project: Project; creation: CreationAnimation | null; playing: boolean; editing: boolean; playbackRevision: number; clock: MutableRefObject<number>;
   presentedTime: MutableRefObject<number | null>;
   onError: (message: string) => void; onFrame: (time: number) => void;
   onAutomatonFrame: (time: number, finished: boolean) => void; onCreationScene: (creation: CreationAnimation) => void;
@@ -201,13 +201,15 @@ export default function Artboard({ project, creation, playing, editing, clock, p
   const beginInteraction = useCallback(() => {
     if (interactionRef.current) return;
     interactionRef.current = true;
-    // A GPU surface is already a raster. Keep the last GPU camera as the
-    // interaction base and transform that raster on the compositor; this
-    // avoids resizing and re-rendering a dense mesh on every wheel event.
-    if (showGpu) {
+    // A paused GPU surface is already a raster. Keep the last GPU camera as
+    // the interaction base and transform that raster on the compositor. During
+    // playback, however, defer to the worker camera immediately: a stale CSS
+    // transform over an already-moving render can blank or duplicate the view.
+    if (showGpu && !playing) {
       gpuInteractionBase.current = activeCamera.current.viewport;
       return;
     }
+    if (showGpu && playing) return;
     // Animated Canvas 2D surfaces already have their own camera path. The
     // snapshot is only for the settled, static vector preview.
     if (playing || creation || showFrame) return;
@@ -302,6 +304,17 @@ export default function Artboard({ project, creation, playing, editing, clock, p
     updateCamera.current = applyCamera;
     applyCamera(pendingView.current);
   }, [applyCamera]);
+  // Playback owns the GPU camera. If an interaction started while paused and
+  // playback begins before the 650 ms settle timer, abandon the compositor
+  // base immediately so it cannot be applied to an animation frame.
+  useEffect(() => {
+    if (!playing || !gpu) return;
+    gpuInteractionBase.current = null;
+    if (gpu.canvas.style.transform) {
+      gpu.canvas.style.transform = '';
+      try { gpu.setCamera(activeCamera.current.viewport, resolutionScale); } catch { disableGpu.current(); }
+    }
+  }, [playing, gpu, resolutionScale]);
 
   const { layers, seed, background, aspect, motion } = project;
   const twist = motion.twist && motion.amplitude > 0;
@@ -361,6 +374,7 @@ export default function Artboard({ project, creation, playing, editing, clock, p
         if (present) presentedTime.current = time;
       }
     };
+    if (playing && gpuRevealMotion) gpu.setCreationProgress(0);
     position();
     if (!playing) return;
     if (discretePlayback) {
@@ -408,7 +422,7 @@ export default function Artboard({ project, creation, playing, editing, clock, p
     document.addEventListener('visibilitychange', resume);
     frame = requestAnimationFrame(tick);
     return () => { active = false; cancelAnimationFrame(frame); document.removeEventListener('visibilitychange', resume); };
-  }, [playing, speed, clock, presentedTime, artWidth, artHeight, project.motion.time, changesWithTime, discretePlayback, readDiscreteClock, gpu, gpuStaticTransform, gpuRevealMotion, motion.twist, motion.speed, motion.amplitude, observeFrameTime]);
+  }, [playing, playbackRevision, speed, clock, presentedTime, artWidth, artHeight, project.motion.time, changesWithTime, discretePlayback, readDiscreteClock, gpu, gpuStaticTransform, gpuRevealMotion, motion.twist, motion.speed, motion.amplitude, observeFrameTime]);
 
   const gpuGeometryAnimation = changesWithTime && !gpuStaticTransform;
   const poseTime = gpuStaticTransform ? 0 : changesWithTime ? motion.time : 0;
@@ -717,7 +731,7 @@ export default function Artboard({ project, creation, playing, editing, clock, p
       else callback = requestAnimationFrame(run);
     }
     return stop;
-  }, [cameraRevision, creation, recipe, frameRecipe, poseTime, activeQuality, rotating, observeRenderTime, rasterPlayback, animatedPlayback, gpuPlayback, containsAutomaton, discretePlayback, artWidth, artHeight, background, clock, speed, presentedTime, readDiscreteClock, positionCanvas, gpu, editing]);
+  }, [cameraRevision, creation, playbackRevision, recipe, frameRecipe, poseTime, activeQuality, rotating, observeRenderTime, rasterPlayback, animatedPlayback, gpuPlayback, containsAutomaton, discretePlayback, artWidth, artHeight, background, clock, speed, presentedTime, readDiscreteClock, positionCanvas, gpu, editing]);
 
   // Hardware path: upload one full-detail mesh and reveal it through the
   // per-vertex creation-order shader. No render texture is baked.

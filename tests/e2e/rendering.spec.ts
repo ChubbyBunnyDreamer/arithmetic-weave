@@ -30,6 +30,38 @@ async function pauseAnimation(page: Page) {
   await page.locator('.motion-buttons').getByRole('button', { name: 'Pause', exact: true }).click();
 }
 
+async function canvasPixelStats(page: Page, canvas: ReturnType<Page['locator']>) {
+  const screenshot = (await canvas.screenshot()).toString('base64');
+  return page.evaluate(async base64 => {
+    const image = new Image();
+    image.src = `data:image/png;base64,${base64}`;
+    await image.decode();
+    const output = document.createElement('canvas');
+    output.width = image.width; output.height = image.height;
+    const context = output.getContext('2d')!;
+    context.drawImage(image, 0, 0);
+    const data = context.getImageData(0, 0, image.width, image.height).data;
+    const colors = new Set<string>();
+    let luminanceSum = 0, pixelCount = 0;
+    for (let index = 0; index < data.length; index += 4) {
+      const alpha = data[index + 3];
+      if (alpha === 0) continue;
+      const [red, green, blue] = [data[index], data[index + 1], data[index + 2]];
+      colors.add(`${red},${green},${blue}`);
+      luminanceSum += (red + green + blue) / 3;
+      pixelCount++;
+    }
+    const mean = luminanceSum / Math.max(1, pixelCount);
+    let variance = 0;
+    for (let index = 0; index < data.length; index += 4) {
+      if (data[index + 3] === 0) continue;
+      const luminance = (data[index] + data[index + 1] + data[index + 2]) / 3;
+      variance += (luminance - mean) ** 2;
+    }
+    return { opaquePixels: pixelCount, distinctColors: colors.size, variance: variance / Math.max(1, pixelCount) };
+  }, screenshot);
+}
+
 type PixiSceneEvent = {
   command: 'clear' | 'draw' | 'export';
   backgroundAttached: boolean;
@@ -1120,6 +1152,79 @@ test('uses latest-wins GPU geometry at a capped playback rate', async ({ page, i
   expect(requests).toBeGreaterThan(0);
   expect(requests).toBeLessThanOrEqual(65);
   await expect(page.locator('.artwork-gpu')).toBeVisible();
+});
+
+test('keeps animated GPU artwork visible through zoom changes and restart', async ({ page, isMobile }) => {
+  test.skip(isMobile, 'The rapid toolbar sequence is a desktop regression test; touch zoom is covered separately.');
+  await instrumentPixiSceneState(page);
+  await page.addInitScript(() => {
+    const getExtension = WebGL2RenderingContext.prototype.getExtension;
+    WebGL2RenderingContext.prototype.getExtension = function (name: string) {
+      return name === 'WEBGL_debug_renderer_info' ? null : Reflect.apply(getExtension, this, [name]);
+    };
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (message: any, ...args: any[]) {
+      if (message?.type === 'view') document.documentElement.dataset.viewRequests =
+        String(Number(document.documentElement.dataset.viewRequests ?? 0) + 1);
+      if (message?.type === 'geometry') document.documentElement.dataset.geometryRequests =
+        String(Number(document.documentElement.dataset.geometryRequests ?? 0) + 1);
+      return Reflect.apply(post, this, [message, ...args]);
+    };
+  });
+  const project = freshPreset(PRESETS.findIndex(preset => preset.id === 'solar'));
+  project.name = 'GPU zoom restart';
+  await page.goto('/');
+  await page.getByLabel('Open project file').setInputFiles({
+    name: 'gpu-zoom-restart.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(project)),
+  });
+  await expect(page.getByLabel('Project name')).toHaveValue(project.name);
+  await playAnimation(page);
+  const canvas = page.locator('.artwork-gpu');
+  await canvas.waitFor({ state: 'visible' });
+  await page.waitForTimeout(500);
+  const root = page.locator('html');
+  const initialGeometry = Number(await root.getAttribute('data-geometry-requests'));
+  const initialViews = Number(await root.getAttribute('data-view-requests'));
+  const immediateState = async (label: string) => {
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    const state = await page.evaluate(() => {
+      const surface = document.querySelector('.artwork-gpu') as HTMLCanvasElement;
+      return {
+        hidden: surface.hidden,
+        transform: surface.style.transform,
+        gpuCanvasCount: document.querySelectorAll('.artwork-gpu').length,
+        vectorDisplay: getComputedStyle(document.querySelector('.artwork')!).display,
+        rasterDisplay: (document.querySelector('.artwork-playback') as HTMLCanvasElement | null)?.hidden ?? true,
+      };
+    });
+    expect(state).toEqual({ hidden: false, transform: '', gpuCanvasCount: 1, vectorDisplay: 'none', rasterDisplay: true });
+    const pixels = await canvasPixelStats(page, canvas);
+    expect(pixels.opaquePixels, `${label}: opaque pixels`).toBeGreaterThan(0);
+    expect(pixels.distinctColors, `${label}: distinct colors`).toBeGreaterThan(10);
+    expect(pixels.variance, `${label}: pixel variance`).toBeGreaterThan(1);
+    return pixels;
+  };
+
+  for (let index = 0; index < 8; index++) await page.getByRole('button', { name: 'Zoom in', exact: true }).click();
+  const zoomedIn = await immediateState('zoom in');
+  expect(zoomedIn.variance).toBeGreaterThan(10);
+  for (let index = 0; index < 8; index++) await page.getByRole('button', { name: 'Zoom out', exact: true }).click();
+  const zoomedOut = await immediateState('zoom out');
+  expect(zoomedOut.variance).toBeGreaterThan(10);
+  await expect.poll(async () => Number(await root.getAttribute('data-view-requests'))).toBeGreaterThan(initialViews);
+  expect(Number(await root.getAttribute('data-geometry-requests')) - initialGeometry).toBeLessThanOrEqual(2);
+
+  await page.getByRole('button', { name: 'Restart animation', exact: true }).click();
+  await immediateState('restart');
+  await page.waitForTimeout(800);
+  await immediateState('restart settled');
+  const events = await readSceneEvents(page);
+  const expectedIds = project.layers.map(layer => layer.id);
+  const draw = events.filter(event => event.command === 'draw'
+    && event.layerIds.join(',') === expectedIds.join(',')).at(-1);
+  expect(draw).toBeDefined();
+  expectCompleteMeshes(draw!, expectedIds);
+  expect(await page.locator('.artwork-gpu').count()).toBe(1);
 });
 
 test('keeps Firefox-style GPU zoom on the compositor', async ({ page, isMobile }) => {

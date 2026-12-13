@@ -34,6 +34,7 @@ export default function App() {
   const [selected, setSelected] = useState(project.layers[0].id);
   const layer = project.layers.find(l => l.id === selected) ?? project.layers[0];
   const [playing, setPlaying] = useState(false);
+  const [playbackRevision, setPlaybackRevision] = useState(0);
   const [creation, setCreation] = useState<CreationAnimation | null>(null);
   const creationTimer = useRef(0);
   const creationReadyToken = useRef(0);
@@ -131,6 +132,18 @@ export default function App() {
     resetPlayhead(time);
     patchMotion({ time });
   };
+  // Restart is a playback-clock transition, not a project transition. While
+  // playing, mutating the project would momentarily pause/restore the GPU path
+  // and could expose stale camera transforms. A revision token lets Artboard
+  // reset its animation clocks and reveal state without cloning the scene.
+  const restartAnimation = useCallback(() => {
+    presentedTime.current = null;
+    clock.current = 0;
+    updatePlayhead(0);
+    setPresentedGeneration(0);
+    setPlaybackRevision(revision => revision + 1);
+    if (!playing) patchMotion({ time: 0 });
+  }, [patchMotion, playing, updatePlayhead]);
   const changeSeed = (seed: number) => {
     setPlaying(false);
     presentedTime.current = null;
@@ -253,7 +266,7 @@ export default function App() {
         <div className="stage" style={{ '--art-background': project.background } as React.CSSProperties}>
           <div className="stage-caption"><span className="eyebrow">THE BEAUTY BETWEEN NUMBERS</span><span className="stage-subtitle">A little structure. Infinite possibility.</span></div>
           <div className="stage-format"><span>{project.aspect === 'square' ? '1:1' : project.aspect === 'portrait' ? '3:4' : '4:3'}</span><Square size={12} /></div>
-          <Artboard key={ready ? 'ready' : 'restoring'} creation={creation} editing={editing} onNotices={updateNotices} project={project} playing={playing} clock={clock} presentedTime={presentedTime} onError={message => { stopCreation(); notify(message); }} onFrame={updatePlayhead} onAutomatonFrame={onAutomatonFrame} onCreationScene={handleCreationScene} projectRevision={projectRevision} />
+          <Artboard key={ready ? 'ready' : 'restoring'} creation={creation} editing={editing} onNotices={updateNotices} project={project} playing={playing} playbackRevision={playbackRevision} clock={clock} presentedTime={presentedTime} onError={message => { stopCreation(); notify(message); }} onFrame={updatePlayhead} onAutomatonFrame={onAutomatonFrame} onCreationScene={handleCreationScene} projectRevision={projectRevision} />
           <div className="stage-footnote"><span className="formula-label">{visiblePrimes.length ? visiblePrimes.map(p => `p ${p}`).join(' / ') : project.layers.some(l => l.visible) ? 'Procedural field' : 'All layers hidden'}</span><span>{project.layers.filter(l => l.visible).length} {project.layers.filter(l => l.visible).length === 1 ? 'layer' : 'layers'} · seed {project.seed}</span></div>
           <button className="play-button" onClick={generateImage} aria-label="Generate image" title="Generate a new procedural image"><Sparkles size={16} /><span>Generate image</span></button>
         </div>
@@ -319,7 +332,7 @@ export default function App() {
               min={0} max={LAST_AUTOMATON_GENERATION} step={1} begin={begin} end={end}
               onChange={generation => seek(generation / AUTOMATON_GENERATIONS_PER_SECOND)} />
           </div>}
-          <div className="motion-buttons"><button className="button primary" onClick={togglePlayback}>{playing ? <Pause size={16} /> : <Play size={16} />}{playing ? 'Pause' : 'Play animation'}</button><IconButton label="Restart animation" onClick={() => { if (hasVisibleAutomaton) seek(0); else { clock.current = 0; updatePlayhead(0); patchMotion({ time: 0 }); } }}><RotateCcw size={17} /></IconButton></div><p className="panel-hint">Animate individual relation parameters using their wave buttons in Design. Pause at a moment you love, then export it as a full-resolution image. Playback incrementally builds a lighter GPU mesh, then breathes it with shader transforms. Pausing restores the full-detail composition for export.</p></div>}
+          <div className="motion-buttons"><button className="button primary" onClick={togglePlayback}>{playing ? <Pause size={16} /> : <Play size={16} />}{playing ? 'Pause' : 'Play animation'}</button><IconButton label="Restart animation" onClick={restartAnimation}><RotateCcw size={17} /></IconButton></div><p className="panel-hint">Animate individual relation parameters using their wave buttons in Design. Pause at a moment you love, then export it as a full-resolution image. Playback incrementally builds a lighter GPU mesh, then breathes it with shader transforms. Pausing restores the full-detail composition for export.</p></div>}
         </div>
         <div className="variation-panel"><div className="variation-label"><span className="eyebrow">LEAVE ROOM FOR CHANCE</span><Sparkles size={13} /></div><div className="variation-buttons"><button className="button primary" onClick={() => makeVariation(false)}><Shuffle size={15} /> New composition</button><button className="button secondary" onClick={() => makeVariation(true)} title="Make a gentle variation"><Sparkles size={15} /> Mutate</button></div><div className="locks"><span>Keep</span>{(['structure', 'geometry', 'colors'] as const).map(key => <button key={key} className={locks[key] ? 'locked' : ''} aria-pressed={locks[key]} title={`${locks[key] ? 'Unlock' : 'Lock'} ${key} during randomization`} onClick={() => setLocks(v => ({ ...v, [key]: !v[key] }))}>{locks[key] ? <LockKeyhole size={10} /> : <UnlockKeyhole size={10} />}{key === 'colors' ? 'color' : key}</button>)}</div></div>
       </aside>
