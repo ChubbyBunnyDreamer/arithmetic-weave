@@ -3,6 +3,8 @@ import { evaluatePipeline, immediate, type ScalarField, type Work } from './pipe
 import { dimensions, type Layer, type Project } from './model';
 import { cubicHandles, stitchContours, type Point, type Segment } from './curves';
 import { hasAutomaton, hasRelationAnimation } from './relations';
+import { PathCommand } from './path-commands';
+import { MeshPath, MeshWriter, meshCurveTolerance, type MeshData } from './mesh-geometry';
 
 type Style = { color: string; stroke: boolean; width: number };
 export type Paint = Style & { d: string };
@@ -11,7 +13,9 @@ type SceneLayerOf<P> = { id: string; name: string; rotation: number; scale: numb
 type Scene<P> = { layers: SceneLayerOf<P>[]; notices: Record<string, string>; empty: boolean; seed: number };
 export type VectorScene = Scene<Paint>;
 export type GeometryScene = Scene<GeometryPaint>;
-export const enum PathCommand { Move, Line, Cubic, Close }
+export type MeshSceneLayer = Omit<SceneLayerOf<never>, 'paths'> & { mesh: MeshData };
+export type MeshScene = { layers: MeshSceneLayer[]; notices: Record<string, string>; empty: boolean; seed: number };
+export { PathCommand } from './path-commands';
 type GeometryPath = Pick<Path2D, 'moveTo' | 'lineTo' | 'bezierCurveTo' | 'closePath'>;
 type Bounds = { left: number; top: number; right: number; bottom: number };
 type Drawing<P extends GeometryPath> = {
@@ -151,6 +155,27 @@ function smoothSegment(path: GeometryPath, points: Point[], index: number, close
   const [a, b] = cubicHandles(before, start, end, after);
   path.bezierCurveTo(a[0], a[1], b[0], b[1], end[0], end[1]);
 }
+function smoothPathSegment(path: GeometryPath, beforeX: number, beforeY: number,
+  startX: number, startY: number, endX: number, endY: number, afterX: number, afterY: number) {
+  const dx = endX - startX, dy = endY - startY;
+  const limit = Math.hypot(dx, dy) * 0.5;
+  let ax = (endX - beforeX) / 6, ay = (endY - beforeY) / 6;
+  let aLength = Math.hypot(ax, ay);
+  if (aLength > limit && aLength) { const scale = limit / aLength; ax *= scale; ay *= scale; }
+  let bx = (afterX - startX) / 6, by = (afterY - startY) / 6;
+  let bLength = Math.hypot(bx, by);
+  if (bLength > limit && bLength) { const scale = limit / bLength; bx *= scale; by *= scale; }
+  path.bezierCurveTo(startX + ax, startY + ay, endX - bx, endY - by, endX, endY);
+}
+
+function parseRenderColor(color: string): [number, number, number] {
+  if (/^[\da-f]{6}$/i.test(color)) return [parseInt(color.slice(1, 3), 16) / 255, parseInt(color.slice(3, 5), 16) / 255, parseInt(color.slice(5, 7), 16) / 255];
+  const match = /rgba?\(([^)]+)\)/.exec(color);
+  if (!match) throw new Error(`Unsupported render color: ${color}`);
+  const parts = match[1].split(',').map(value => Number(value.trim()));
+  if (parts.length < 3 || parts.some(value => !Number.isFinite(value))) throw new Error(`Unsupported render color: ${color}`);
+  return [parts[0] / 255, parts[1] / 255, parts[2] / 255];
+}
 
 function colors(stops: string[], count = 24) {
   const rgb = stops.map(hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)));
@@ -213,42 +238,62 @@ async function drawThreads<P extends GeometryPath>(ctx: Drawing<P>, l: Layer, fi
   const palette = colors(l.colors);
   const paths: (P | undefined)[] = new Array(palette.length);
   const samples = gridSamples(l, field, count, count + 1);
-  const vertex = (i: number, j: number) => {
-    const u = i / count, v = j / count;
-    const value = samples.at(u, v, j * (count + 1) + i);
-    return { value, point: projectPoint(u, v, value, l, seed, twist) };
-  };
-  // Keep the arithmetic lattice fixed, but use continuous cubic filaments between samples.
-  const filament = (vertices: ReturnType<typeof vertex>[], closed = false) => {
-    if (closed) vertices[vertices.length - 1] = vertices[0];
-    const points = vertices.map(v => v.point);
-    let previousPath: P | undefined;
-    for (let i = 0; i + 1 < vertices.length; i++) {
-      const value = (vertices[i].value + vertices[i + 1].value) / 2;
-      if (value < l.threshold) { previousPath = undefined; continue; }
-      const color = Math.min(palette.length - 1, Math.floor(value * (palette.length - 1)));
-      const path = paths[color] ??= ctx.path();
-      const start = points[i], end = points[i + 1];
-      if (ctx.clip && segmentOutside(ctx.clip, start, end)) { previousPath = undefined; continue; }
-      if (path !== previousPath) path.moveTo(...start);
-      smoothSegment(path, points, i, closed);
-      previousPath = path;
-    }
-  };
-  // The crossing filaments share each sample. Keep the unclosed grid for
-  // columns since a closed rosette row substitutes its first endpoint.
-  const grid: ReturnType<typeof vertex>[][] = [];
+  const side = count + 1, values = new Float64Array(side * side);
+  const xs = new Float64Array(side * side), ys = new Float64Array(side * side);
   for (let j = 0; j <= count; j++) {
     if (j % 16 === 0) await work.checkpoint();
-    const row = Array.from({ length: count + 1 }, (_, i) => vertex(i, j));
-    grid.push(row);
-    filament(l.projection === 'rosette' ? row.slice() : row, l.projection === 'rosette');
-  }
-  for (let i = 0; i <= count; i++) {
-    if (i % 16 === 0) await work.checkpoint();
-    filament(grid.map(row => row[i]));
+    const v = j / count;
+    for (let i = 0; i <= count; i++) {
+      const u = i / count, at = j * side + i;
+      const value = samples.at(u, v, at);
+      values[at] = value;
+      const point = projectPoint(u, v, value, l, seed, twist);
+      xs[at] = point[0]; ys[at] = point[1];
+    }
   }
   samples.save();
+
+  const emit = async (row: boolean, closed: boolean) => {
+    for (let outer = 0; outer <= count; outer++) {
+      if (outer % 16 === 0 && outer !== 0) await work.checkpoint();
+      let previousPath: P | undefined;
+      for (let inner = 0; inner < count; inner++) {
+        const start = row ? outer * side + inner : inner * side + outer;
+        const end = closed && inner === count - 1 ? (row ? outer * side : outer) : row ? start + 1 : start + side;
+        const value = (values[start] + values[end]) / 2;
+        if (value < l.threshold) { previousPath = undefined; continue; }
+        const color = Math.min(palette.length - 1, Math.floor(value * (palette.length - 1)));
+        const path = paths[color] ??= ctx.path();
+        const startX = xs[start], startY = ys[start], endX = xs[end], endY = ys[end];
+        if (ctx.clip && segmentOutside(ctx.clip, [startX, startY], [endX, endY])) { previousPath = undefined; continue; }
+        let beforeX: number, beforeY: number, afterX: number, afterY: number;
+        if (inner) {
+          const before = row ? start - 1 : start - side;
+          beforeX = xs[before]; beforeY = ys[before];
+        } else if (closed) {
+          const before = row ? outer * side + count - 1 : (count - 1) * side + outer;
+          beforeX = xs[before]; beforeY = ys[before];
+        } else {
+          beforeX = 2 * startX - endX; beforeY = 2 * startY - endY;
+        }
+        if (inner + 2 <= count) {
+          const after = row ? start + 2 : start + 2 * side;
+          afterX = xs[after]; afterY = ys[after];
+        } else if (closed) {
+          const after = row ? outer * side + 1 : side + outer;
+          afterX = xs[after]; afterY = ys[after];
+        } else {
+          afterX = 2 * endX - startX; afterY = 2 * endY - startY;
+        }
+        if (path !== previousPath) path.moveTo(startX, startY);
+        smoothPathSegment(path, beforeX, beforeY, startX, startY, endX, endY, afterX, afterY);
+        previousPath = path;
+      }
+    }
+  };
+
+  await emit(true, l.projection === 'rosette');
+  await emit(false, false);
   paths.forEach((path, i) => { if (path) ctx.paint(path, palette[i], l.lineWidth * 0.0015); });
 }
 
@@ -401,7 +446,8 @@ async function buildArtwork<P extends GeometryPath, T>(project: Project, options
   for (const layer of project.layers) {
     if (!layer.visible || layer.opacity === 0) continue;
     await work.checkpoint(`Drawing ${layer.name}`);
-    const { field, notices } = reuseFields ? await frameField(layer, project.seed, time, work)
+    const count = layerDetail(layer, quality);
+    const { field, notices } = reuseFields ? await frameField(layer, project.seed, time, count, work)
       : await evaluatePipeline(layer.relations, layer.detail, project.seed, time, work);
     Object.assign(scene.notices, notices);
     if (!layer.relations.some(r => r.kind === 'source' && r.enabled)) continue;
@@ -416,9 +462,53 @@ async function buildArtwork<P extends GeometryPath, T>(project: Project, options
         const result = paint(geometry, { color, stroke: width > 0, width });
         if (result !== undefined) paths.push(result);
       },
-    }, layer, field, project.seed, twist, layerDetail(layer, quality), work);
+    }, layer, field, project.seed, twist, count, work);
     scene.layers.push({ id: layer.id, name: layer.name, rotation, scale: layer.scale, opacity: layer.opacity, blend: layer.blend, paths });
     if (paths.length) scene.empty = false;
+  }
+  return scene;
+}
+
+export async function buildMeshScene(project: Project, options: RenderOptions, work: Work, view?: GeometryView): Promise<MeshScene> {
+  const time = options.time ?? project.motion.time;
+  const quality = options.quality ?? 1;
+  const records: { layer: number; path: MeshPath; color: string; width: number }[] = [];
+  const scene: MeshScene = { layers: [], notices: {}, empty: true, seed: project.seed };
+  for (const layer of project.layers) {
+    if (!layer.visible || layer.opacity === 0) continue;
+    await work.checkpoint(`Drawing ${layer.name}`);
+    const count = layerDetail(layer, quality);
+    const { field, notices } = await frameField(layer, project.seed, time, count, work);
+    Object.assign(scene.notices, notices);
+    if (!layer.relations.some(r => r.kind === 'source' && r.enabled)) continue;
+    const { rotation, twist } = layerPose(project, layer, time);
+    const unit = 0.61 * layer.scale;
+    const clipUnit = view ? Math.min(view.viewport.artWidth, view.viewport.artHeight) * unit : 0;
+    const tolerance = view ? Math.max(meshCurveTolerance, 0.5 / Math.max(0.01, view.viewport.scale * view.viewport.density)) : meshCurveTolerance;
+    const clip = view ? layerViewport(view.viewport, clipUnit, rotation + view.rotation,
+      layer.lineWidth * 0.00075 + 2 / (view.viewport.scale * clipUnit * view.viewport.density)) : undefined;
+    const layerIndex = scene.layers.length;
+    await drawLayer({
+      path: () => new MeshPath(unit, tolerance),
+      clip,
+      paint(geometry, color, width) {
+        records.push({ layer: layerIndex, path: geometry, color, width });
+      },
+    }, layer, field, project.seed, twist, count, work);
+    scene.layers.push({ id: layer.id, name: layer.name, rotation, scale: layer.scale,
+      opacity: layer.opacity, blend: layer.blend, mesh: null! });
+  }
+  const writers = scene.layers.map(() => new MeshWriter());
+  const total = Math.max(1, records.length);
+  for (let index = 0; index < records.length; index++) {
+    const record = records[index];
+    const order = index === 0 ? 0 : index / (total - 1) * 0.75;
+    record.path.emit(writers[record.layer], parseRenderColor(record.color), record.width, order);
+    await work.checkpoint();
+  }
+  for (let index = 0; index < scene.layers.length; index++) {
+    scene.layers[index].mesh = writers[index].data();
+    if (scene.layers[index].mesh.indices.length) scene.empty = false;
   }
   return scene;
 }
@@ -446,13 +536,15 @@ export type FrameViewport = {
 
 type CanvasPaint = { path: Path2D; color: string; width: number };
 const canvasPaths = new WeakMap<Layer, { field: ScalarField; twist: number; count: number; paths: CanvasPaint[] }>();
-const staticFields = new WeakMap<Layer, { seed: number; result: Awaited<ReturnType<typeof evaluatePipeline>> }>();
+const staticFields = new WeakMap<Layer, Map<number, { seed: number; result: Awaited<ReturnType<typeof evaluatePipeline>> }>>();
 
-async function frameField(layer: Layer, seed: number, time: number, work: Work) {
-  const saved = staticFields.get(layer);
+async function frameField(layer: Layer, seed: number, time: number, size: number, work: Work) {
+  let bySize = staticFields.get(layer);
+  if (!bySize) staticFields.set(layer, bySize = new Map());
+  const saved = bySize.get(size);
   if (saved?.seed === seed) return saved.result;
-  const result = await evaluatePipeline(layer.relations, layer.detail, seed, time, work);
-  if (!hasAutomaton(layer.relations) && !hasRelationAnimation(layer.relations)) staticFields.set(layer, { seed, result });
+  const result = await evaluatePipeline(layer.relations, size, seed, time, work);
+  if (!hasAutomaton(layer.relations) && !hasRelationAnimation(layer.relations)) bySize.set(size, { seed, result });
   return result;
 }
 
@@ -492,12 +584,12 @@ export async function drawFrame(
   for (const layer of project.layers) {
     if (!layer.visible || layer.opacity === 0) continue;
     await work.checkpoint();
-    const result = await frameField(layer, project.seed, time, work);
+    const count = layerDetail(layer);
+    const result = await frameField(layer, project.seed, time, count, work);
     const { field, notices: layerNotices } = result;
     Object.assign(notices, layerNotices);
     if (!layer.relations.some(relation => relation.kind === 'source' && relation.enabled)) continue;
     const { rotation, twist } = layerPose(project, layer, time);
-    const count = layerDetail(layer);
     const layerUnit = unit * layer.scale;
     const clip = cropAnimatedStrokes && layer.style !== 'mosaic'
       ? layerViewport(viewport, layerUnit, rotation, layer.lineWidth * 0.00075 + 2 / (scale * layerUnit * Math.min(sx, sy)))

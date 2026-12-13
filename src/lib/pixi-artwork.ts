@@ -1,16 +1,16 @@
 import { Application, Container, DOMAdapter, WebWorkerAdapter } from 'pixi.js';
 import 'pixi.js/advanced-blend-modes';
-import type { FrameViewport, GeometryScene } from './render';
+import type { FrameViewport, MeshScene } from './render';
 import { ArtworkMesh, ArtworkShader } from './pixi-mesh';
-import { buildMeshData, MeshWriterPair, rectangleMeshData } from './mesh-geometry';
+import { meshCurveTolerance, rectangleMeshData } from './mesh-geometry';
 
 export class PixiArtwork {
   private readonly artwork = new Container();
   private readonly background: ArtworkMesh;
   private readonly layers = new Container();
   private readonly meshById = new Map<string, ArtworkMesh>();
-  private writerPool: MeshWriterPair[] = [];
   private readonly shader = new ArtworkShader();
+  private camera: FrameViewport | null = null;
   private hasScene = false;
 
   private constructor(private readonly app: Application, private readonly canvas: OffscreenCanvas) {
@@ -24,7 +24,7 @@ export class PixiArtwork {
     const context = canvas.getContext('webgl2', {
       antialias: true,
       stencil: true,
-      powerPreference: 'low-power',
+      powerPreference: 'high-performance',
       preserveDrawingBuffer,
     });
     if (!context) throw new Error('WebGL 2 is unavailable in the rendering worker.');
@@ -35,6 +35,7 @@ export class PixiArtwork {
   }
 
   setView(camera: FrameViewport, rotation: number, twist = 0, render = true) {
+    this.camera = camera;
     const renderer = this.app.renderer;
     if (renderer.screen.width !== camera.width || renderer.screen.height !== camera.height || renderer.resolution !== camera.density) {
       renderer.resize(camera.width, camera.height, camera.density);
@@ -45,14 +46,12 @@ export class PixiArtwork {
     if (render && this.hasScene) this.app.render();
   }
 
-  draw(scene: GeometryScene, width: number, height: number, background: string, creation = false, transparent = false) {
+  draw(scene: MeshScene, width: number, height: number, background: string, creation = false, transparent = false) {
     this.background.visible = !transparent;
     if (!transparent) this.background.update(rectangleMeshData(background, width, height));
-    if (this.writerPool.length !== scene.layers.length) this.writerPool = scene.layers.map(() => new MeshWriterPair());
-    const data = buildMeshData(scene, width, height, this.writerPool);
     const live = new Set<string>();
     for (let index = 0; index < scene.layers.length; index++) {
-      const layer = scene.layers[index], meshData = data[index];
+      const layer = scene.layers[index], meshData = layer.mesh;
       live.add(layer.id);
       let mesh = this.meshById.get(layer.id);
       if (!meshData.indices.length) {
@@ -77,6 +76,7 @@ export class PixiArtwork {
       mesh.destroy({ children: true, context: true });
     }
     this.layers.position.set(width / 2, height / 2);
+    this.layers.scale.set(Math.min(width, height));
     this.shader.setCreationProgress(creation ? 0 : 1);
     this.app.render();
     this.hasScene = true;
@@ -92,7 +92,7 @@ export class PixiArtwork {
     this.app.render();
   }
 
-  async exportPng(scene: GeometryScene, width: number, height: number, background: string, transparent = false) {
+  async exportPng(scene: MeshScene, width: number, height: number, background: string, transparent = false) {
     this.draw(scene, width, height, background, false, transparent);
     const gl = this.canvas.getContext('webgl2') as WebGL2RenderingContext | null;
     gl?.finish();

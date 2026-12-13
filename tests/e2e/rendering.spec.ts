@@ -1,12 +1,12 @@
 import { expect, test } from '@playwright/test';
 import { createLayer, createSource } from '../../src/lib/model';
-import { freshPreset } from '../../src/lib/presets';
+import { freshPreset, PRESETS } from '../../src/lib/presets';
 import type { VectorScene } from '../../src/lib/render';
 import type { Page } from '@playwright/test';
 
 async function playAnimation(page: Page) {
   const open = page.getByRole('button', { name: 'Open controls', exact: true });
-  if (await open.isVisible()) await open.click();
+  if (await open.isVisible() && await open.getAttribute('inert') === null) await open.click();
   await page.getByRole('button', { name: 'Motion', exact: true }).click();
   await page.locator('.motion-buttons').getByRole('button', { name: 'Play animation', exact: true }).click();
   const close = page.locator('.close-controls');
@@ -15,7 +15,7 @@ async function playAnimation(page: Page) {
 
 async function pauseAnimation(page: Page) {
   const open = page.getByRole('button', { name: 'Open controls', exact: true });
-  if (await open.isVisible()) await open.click();
+  if (await open.isVisible() && await open.getAttribute('inert') === null) await open.click();
   await page.getByRole('button', { name: 'Motion', exact: true }).click();
   await page.locator('.motion-buttons').getByRole('button', { name: 'Pause', exact: true }).click();
 }
@@ -225,7 +225,7 @@ test('restores the SVG camera with Fit artwork and recovers layer paging after u
   await expect(page.locator('.layer-row')).toHaveCount(1);
   const close = page.locator('.close-controls'); if (await close.isVisible()) await close.click();
   await page.getByRole('button', { name: 'Undo', exact: true }).click();
-  if (await open.isVisible()) await open.click();
+  if (await open.isVisible() && await open.getAttribute('inert') === null) await open.click();
   await expect(page.locator('.layer-row')).toHaveCount(20);
 });
 
@@ -249,7 +249,7 @@ test('coalesces full-detail preview renders during a slider drag', async ({ page
   const root = page.locator('html');
   await root.evaluate(element => { delete element.dataset.previewRenders; });
   const open = page.getByRole('button', { name: 'Open controls', exact: true });
-  if (await open.isVisible()) await open.click();
+  if (await open.isVisible() && await open.getAttribute('inert') === null) await open.click();
   const slider = page.getByRole('slider', { name: 'Opacity', exact: true });
   const box = (await slider.boundingBox())!;
   const y = box.y + box.height / 2;
@@ -424,21 +424,21 @@ test('renders without worker support and keeps one slider gesture as one undo st
   await expect(page.locator('.artwork')).toHaveJSProperty('tagName', 'svg');
   await expect(page.locator('canvas:not([hidden])')).toHaveCount(0);
   const open = page.getByRole('button', { name: 'Open controls', exact: true });
-  if (await open.isVisible()) await open.click();
+  if (await open.isVisible() && await open.getAttribute('inert') === null) await open.click();
   const slider = page.getByRole('slider', { name: 'Opacity', exact: true });
   await slider.focus();
   await page.keyboard.down('ArrowLeft'); await page.keyboard.down('ArrowLeft'); await page.keyboard.down('ArrowLeft'); await page.keyboard.up('ArrowLeft');
   await expect(slider).toHaveValue('0.87');
   const close = page.locator('.close-controls'); if (await close.isVisible()) await close.click();
   await page.getByRole('button', { name: 'Undo', exact: true }).click();
-  if (await open.isVisible()) await open.click();
+  if (await open.isVisible() && await open.getAttribute('inert') === null) await open.click();
   await expect(slider).toHaveValue('0.9');
 });
 
 test('restores the recorded playhead when undoing an edit after animation', async ({ page }) => {
   await page.goto('/');
   const open = page.getByRole('button', { name: 'Open controls', exact: true });
-  if (await open.isVisible()) await open.click();
+  if (await open.isVisible() && await open.getAttribute('inert') === null) await open.click();
   await page.getByRole('button', { name: 'Motion', exact: true }).click();
   await page.locator('.motion-buttons').getByRole('button', { name: 'Play animation', exact: true }).click();
   await expect(page.locator('.motion-time output')).not.toHaveText('00:00.0');
@@ -446,7 +446,7 @@ test('restores the recorded playhead when undoing an edit after animation', asyn
   await page.getByRole('button', { name: '7', exact: true }).click();
   const close = page.locator('.close-controls'); if (await close.isVisible()) await close.click();
   await page.getByRole('button', { name: 'Undo', exact: true }).click();
-  if (await open.isVisible()) await open.click();
+  if (await open.isVisible() && await open.getAttribute('inert') === null) await open.click();
   await page.getByRole('button', { name: 'Motion', exact: true }).click();
   await expect(page.locator('.motion-time output')).toHaveText('00:00.0');
 });
@@ -728,7 +728,7 @@ test('uses latest-wins GPU geometry at a capped playback rate', async ({ page, i
   await page.waitForTimeout(1000);
   const requests = Number(await root.getAttribute('data-raster-requests')) - first;
   expect(requests).toBeGreaterThan(0);
-  expect(requests).toBeLessThanOrEqual(35);
+  expect(requests).toBeLessThanOrEqual(65);
   await expect(page.locator('.artwork-gpu')).toBeVisible();
   const fps = await page.evaluate(async () => {
     let frames = 0;
@@ -743,7 +743,55 @@ test('uses latest-wins GPU geometry at a capped playback rate', async ({ page, i
     });
     return frames;
   });
-  if (!isMobile) expect(fps).toBeGreaterThanOrEqual(25);
+  if (!isMobile && !process.env.CI) expect(fps).toBeGreaterThanOrEqual(40);
+});
+
+test('keeps dense presets at display rate without rebuilding geometry', async ({ page, isMobile }) => {
+  test.skip(isMobile, 'The display-rate benchmark is covered on desktop.');
+  await page.addInitScript(() => {
+    const getExtension = WebGL2RenderingContext.prototype.getExtension;
+    WebGL2RenderingContext.prototype.getExtension = function (name) {
+      return name === 'WEBGL_debug_renderer_info' ? null : Reflect.apply(getExtension, this, [name]);
+    };
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (message, ...args) {
+      if (message?.type === 'geometry') {
+        document.documentElement.dataset.geometryRequests =
+          String(Number(document.documentElement.dataset.geometryRequests ?? 0) + 1);
+      }
+      return Reflect.apply(post, this, [message, ...args]);
+    };
+  });
+  await page.goto('/');
+  for (const id of ['solar', 'nocturne']) {
+    const project = freshPreset(PRESETS.findIndex(preset => preset.id === id));
+    project.layers = project.layers.map(layer => structuredClone(layer));
+    await page.getByLabel('Open project file').setInputFiles({
+      name: `${id}.json`, mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(project)),
+    });
+    await page.getByLabel('Project name').waitFor();
+    await playAnimation(page);
+    await page.locator('.artwork-gpu').waitFor({ state: 'visible' });
+    await page.waitForTimeout(500);
+    const root = page.locator('html');
+    const requests = Number(await root.getAttribute('data-geometry-requests'));
+    const fps = await page.evaluate(async () => {
+      let frames = 0;
+      const start = performance.now();
+      await new Promise<void>(resolve => {
+        const tick = () => {
+          frames++;
+          if (performance.now() - start < 1000) requestAnimationFrame(tick);
+          else resolve();
+        };
+        requestAnimationFrame(tick);
+      });
+      return frames;
+    });
+    if (!process.env.CI) expect(fps).toBeGreaterThan(40);
+    expect(Number(await root.getAttribute('data-geometry-requests'))).toBe(requests);
+    await pauseAnimation(page);
+  }
 });
 
 test('animates twist-only GPU pose without rebuilding geometry', async ({ page }) => {

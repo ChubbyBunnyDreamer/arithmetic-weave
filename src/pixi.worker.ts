@@ -1,12 +1,12 @@
 /// <reference lib="webworker" />
 import { PixiArtwork } from './lib/pixi-artwork';
-import type { FrameViewport, GeometryScene } from './lib/render';
+import type { FrameViewport, MeshScene } from './lib/render';
 
 type View = { camera: FrameViewport; rotation: number; twist: number };
 export type PixiCommand = { type: 'init'; canvas: OffscreenCanvas; preserveDrawingBuffer?: boolean }
   | ({ type: 'view' } & View)
-  | ({ type: 'draw'; scene: GeometryScene; width: number; height: number; background: string; creation?: boolean } & View)
-  | ({ type: 'export'; scene: GeometryScene; width: number; height: number; background: string; transparent?: boolean } & View)
+  | ({ type: 'draw'; scene: MeshScene; width: number; height: number; background: string; creation?: boolean } & View)
+  | ({ type: 'export'; scene: MeshScene; width: number; height: number; background: string; transparent?: boolean } & View)
   | { type: 'creation'; progress: number }
   | { type: 'finishCreation' };
 export type PixiReply = { id: number; blob?: Blob; error?: string };

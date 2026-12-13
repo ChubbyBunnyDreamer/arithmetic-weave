@@ -1,14 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { buildGeometry } from '../src/lib/render';
-import { buildMeshData, rectangleMeshData } from '../src/lib/mesh-geometry';
+import { buildMeshScene } from '../src/lib/render';
+import { immediate } from '../src/lib/pipeline';
+import { rectangleMeshData } from '../src/lib/mesh-geometry';
 import { freshPreset } from '../src/lib/presets';
 
 describe('GPU mesh batching', () => {
   it('converts every rendered path into one finite, indexed vertex bundle per layer', async () => {
     const project = freshPreset(3);
     for (const layer of project.layers) layer.detail = 20;
-    const scene = await buildGeometry(project, { time: 1.25, quality: 1 }, { checkpoint: async () => {} });
-    const meshes = buildMeshData(scene, 1000, 750);
+    const scene = await buildMeshScene(project, { time: 1.25, quality: 1 }, immediate);
+    const meshes = scene.layers.map(layer => layer.mesh);
     expect(meshes).toHaveLength(scene.layers.length);
     for (const mesh of meshes) {
       const vertexCount = mesh.positions.length / 2;

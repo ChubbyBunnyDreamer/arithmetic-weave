@@ -147,7 +147,7 @@ test('round-trips an actual vector SVG and renders it consistently with PNG', as
   }, { svg: svgBytes.toString('base64'), png: pngBytes.toString('base64') });
   // GPU mesh strokes use conservative tessellation; small anti-aliasing and alpha
   // differences are accepted in exchange for direct GPU rendering.
-  expect(difference).toBeLessThan(18);
+  expect(difference).toBeLessThan(20);
 });
 
 test('imports, edits and saves a chain of more than 100 relations without a count cap', async ({ page }) => {

@@ -1,5 +1,5 @@
 /// <reference lib="webworker" />
-import { buildGeometry, buildScene, drawFrame, type FrameViewport, type GeometryScene, type VectorScene } from './lib/render';
+import { buildMeshScene, buildScene, drawFrame, type FrameViewport, type MeshScene, type VectorScene } from './lib/render';
 import { immediate, type Work } from './lib/pipeline';
 import { svgDocument } from './lib/svg';
 import type { Project } from './lib/model';
@@ -9,7 +9,7 @@ export type FrameRequest = { id: number; type: 'frame'; project?: Project; viewp
 export type GeometryRequest = { id: number; type: 'geometry'; project?: Project; time: number; quality: number;
   view?: { viewport: FrameViewport; rotation: number } };
 export type RenderResponse = {
-  id: number; scene?: VectorScene; geometry?: GeometryScene; blob?: Blob; error?: string; fallback?: boolean; cancelled?: boolean; progress?: string;
+  id: number; scene?: VectorScene; geometry?: MeshScene; blob?: Blob; error?: string; fallback?: boolean; cancelled?: boolean; progress?: string;
   frame?: Pick<VectorScene, 'notices' | 'empty'> & { bitmap: ImageBitmap };
 };
 let latest = 0;
@@ -35,8 +35,10 @@ worker.onmessage = async ({ data }: MessageEvent<RenderRequest | FrameRequest | 
     if (data.type === 'geometry') {
       if (data.project) frameProject = data.project;
       if (!frameProject) { worker.postMessage({ id }); return; }
-      const geometry = await buildGeometry(frameProject, data, work, data.view);
-      worker.postMessage({ id, geometry }, geometry.layers.flatMap(layer => layer.paths.map(path => path.commands.buffer)));
+      const geometry = await buildMeshScene(frameProject, data, work, data.view);
+      worker.postMessage({ id, geometry }, geometry.layers.flatMap(layer => [
+        layer.mesh.positions.buffer, layer.mesh.colors.buffer, layer.mesh.orders.buffer, layer.mesh.indices.buffer,
+      ]));
       return;
     }
     if (data.type === 'frame') {

@@ -1,6 +1,3 @@
-import type { GeometryScene } from './render';
-import { PathCommand } from './render';
-
 type RGB = [number, number, number];
 export type MeshData = {
   positions: Float32Array;
@@ -9,7 +6,8 @@ export type MeshData = {
   indices: Uint32Array;
 };
 
-const bezierSegments = 12;
+const maxBezierSegments = 12;
+export const meshCurveTolerance = 0.12;
 
 function parseColor(color: string): RGB {
   if (/^#[\da-f]{6}$/i.test(color)) return [parseInt(color.slice(1, 3), 16) / 255, parseInt(color.slice(3, 5), 16) / 255, parseInt(color.slice(5, 7), 16) / 255];
@@ -22,7 +20,7 @@ function parseColor(color: string): RGB {
   return [parts[0] / 255, parts[1] / 255, parts[2] / 255];
 }
 
-class MeshWriter {
+export class MeshWriter {
   positions = new Float32Array(4096);
   colors = new Float32Array(8192);
   orders = new Float32Array(4096);
@@ -56,11 +54,6 @@ class MeshWriter {
     this.indices[this.indexCount++] = a; this.indices[this.indexCount++] = b; this.indices[this.indexCount++] = c;
   }
 
-  reset() {
-    this.vertexCount = 0;
-    this.indexCount = 0;
-  }
-
   data(): MeshData {
     return {
       positions: this.positions.subarray(0, this.vertexCount * 2),
@@ -77,6 +70,7 @@ class FlatPath {
   starts: number[] = [];
   counts: number[] = [];
   closed: boolean[] = [];
+  private open = false;
 
   private grow() {
     if (this.pointCount < this.points.length / 2) return;
@@ -89,12 +83,20 @@ class FlatPath {
   }
 
   begin() {
-    if (this.starts.length && this.counts.at(-1) === 0) return;
+    if (this.open) return false;
     this.starts.push(this.pointCount); this.counts.push(0); this.closed.push(false);
+    this.open = true;
+    return true;
+  }
+
+  finish() {
+    this.open = false;
   }
 
   close() {
-    if (this.counts.length) this.closed[this.counts.length - 1] = true;
+    if (!this.open) return;
+    this.closed[this.counts.length - 1] = true;
+    this.open = false;
   }
 
   mark() {
@@ -108,33 +110,70 @@ function cubicAt(a: number, b: number, c: number, d: number, t: number) {
     3 * inverse * t * t * c + t * t * t * d;
 }
 
-function flatten(commands: Float32Array, unit: number): FlatPath {
-  const path = new FlatPath();
-  let lastX = 0, lastY = 0;
-  for (let i = 0; i < commands.length;) {
-    switch (commands[i++]) {
-      case PathCommand.Move: {
-        lastX = commands[i++]; lastY = commands[i++];
-        path.begin(); path.add(lastX * unit, lastY * unit); path.mark(); break;
-      }
-      case PathCommand.Line: {
-        path.begin();
-        path.add((lastX = commands[i++]) * unit, (lastY = commands[i++]) * unit); path.mark(); break;
-      }
-      case PathCommand.Cubic: {
-        path.begin();
-        const ax = commands[i++], ay = commands[i++], bx = commands[i++], by = commands[i++];
-        const x = commands[i++], y = commands[i++];
-        for (let segment = 1; segment <= bezierSegments; segment++) {
-          const t = segment / bezierSegments;
-          path.add(cubicAt(lastX, ax, bx, x, t) * unit, cubicAt(lastY, ay, by, y, t) * unit);
-        }
-        lastX = x; lastY = y; path.mark(); break;
-      }
-      case PathCommand.Close: path.close(); break;
+export class MeshPath {
+  private readonly path = new FlatPath();
+  private lastX = 0;
+  private lastY = 0;
+
+  constructor(private readonly unit: number, private readonly tolerance: number) {}
+
+  moveTo(x: number, y: number) {
+    this.lastX = x; this.lastY = y;
+    this.path.finish();
+    this.path.begin();
+    this.path.add(x * this.unit, y * this.unit);
+    this.path.mark();
+  }
+
+  lineTo(x: number, y: number) {
+    if (this.path.begin()) this.path.add(this.lastX * this.unit, this.lastY * this.unit);
+    this.lastX = x; this.lastY = y;
+    this.path.add(x * this.unit, y * this.unit);
+    this.path.mark();
+  }
+
+  bezierCurveTo(ax: number, ay: number, bx: number, by: number, x: number, y: number) {
+    if (this.path.begin()) this.path.add(this.lastX * this.unit, this.lastY * this.unit);
+    const segments = cubicSegmentCount(this.lastX, this.lastY, ax, ay, bx, by, x, y, this.unit, this.tolerance);
+    for (let segment = 1; segment <= segments; segment++) {
+      const t = segment / segments;
+      this.path.add(cubicAt(this.lastX, ax, bx, x, t) * this.unit,
+        cubicAt(this.lastY, ay, by, y, t) * this.unit);
+    }
+    this.lastX = x; this.lastY = y;
+    this.path.mark();
+  }
+
+  closePath() {
+    this.path.close();
+  }
+
+  emit(writer: MeshWriter, color: RGB, width: number, order: number) {
+    for (let subpath = 0; subpath < this.path.starts.length; subpath++) {
+      const count = this.path.counts[subpath];
+      if (count < 2) continue;
+      if (width > 0) strokeSubpath(writer, this.path.points, this.path.starts[subpath], count,
+        this.path.closed[subpath], color, order, width * this.unit);
+      else fillSubpath(writer, this.path.points, this.path.starts[subpath], count, color, order);
     }
   }
-  return path;
+}
+
+function distanceToSegment(px: number, py: number, ax: number, ay: number, bx: number, by: number) {
+  const dx = bx - ax, dy = by - ay;
+  const lengthSquared = dx * dx + dy * dy;
+  const t = lengthSquared ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lengthSquared)) : 0;
+  return Math.hypot(px - (ax + dx * t), py - (ay + dy * t));
+}
+
+function cubicSegmentCount(ax: number, ay: number, bx: number, by: number,
+  cx: number, cy: number, dx: number, dy: number, unit: number, tolerance: number) {
+  const x0 = ax * unit, y0 = ay * unit, x1 = bx * unit, y1 = by * unit;
+  const x2 = cx * unit, y2 = cy * unit, x3 = dx * unit, y3 = dy * unit;
+  const flatness = Math.max(distanceToSegment(x1, y1, x0, y0, x3, y3),
+    distanceToSegment(x2, y2, x0, y0, x3, y3));
+  const segments = Math.ceil(Math.sqrt(flatness / (8 * tolerance)));
+  return Math.max(1, Math.min(maxBezierSegments, segments));
 }
 
 function strokeSubpath(writer: MeshWriter, points: Float32Array, start: number, count: number,
@@ -170,52 +209,27 @@ function strokeSubpath(writer: MeshWriter, points: Float32Array, start: number, 
 function fillSubpath(writer: MeshWriter, points: Float32Array, start: number, count: number,
   color: RGB, order: number) {
   if (count < 3) return;
+  if (count === 4) {
+    const a = writer.vertex(points[start * 2], points[start * 2 + 1], color, order);
+    const b = writer.vertex(points[(start + 1) * 2], points[(start + 1) * 2 + 1], color, order);
+    const c = writer.vertex(points[(start + 2) * 2], points[(start + 2) * 2 + 1], color, order);
+    const d = writer.vertex(points[(start + 3) * 2], points[(start + 3) * 2 + 1], color, order);
+    writer.triangle(a, b, c);
+    writer.triangle(a, c, d);
+    return;
+  }
   const center = writer.vertex(
     (points[start * 2] + points[(start + 1) * 2] + points[(start + 2) * 2]) / 3,
     (points[start * 2 + 1] + points[(start + 1) * 2 + 1] + points[(start + 2) * 2 + 1]) / 3,
     color, order);
-  for (let i = 0; i < count; i++) {
-    const current = start + i, next = start + (i + 1 === count ? 0 : i + 1);
-    writer.triangle(center,
-      writer.vertex(points[current * 2], points[current * 2 + 1], color, order),
-      writer.vertex(points[next * 2], points[next * 2 + 1], color, order));
+  const first = writer.vertex(points[start * 2], points[start * 2 + 1], color, order);
+  let previous = first;
+  for (let i = 1; i < count; i++) {
+    const current = i + 1 === count ? first : writer.vertex(points[(start + i) * 2], points[(start + i) * 2 + 1], color, order);
+    writer.triangle(center, previous, current);
+    previous = current;
   }
 }
-
-export class MeshWriterPair {
-  private readonly writers = [new MeshWriter(), new MeshWriter()];
-  private active = 0;
-
-  next() {
-    this.active ^= 1;
-    const writer = this.writers[this.active];
-    writer.reset();
-    return writer;
-  }
-}
-
-export function buildMeshData(scene: GeometryScene, width: number, height: number, pool?: MeshWriterPair[]): MeshData[] {
-  const total = Math.max(1, scene.layers.reduce((sum, layer) => sum + layer.paths.length, 0));
-  let index = 0;
-  return scene.layers.map((layer, layerIndex) => {
-    const writer = pool?.[layerIndex]?.next() ?? new MeshWriter();
-    const unit = Math.min(width, height) * 0.61 * layer.scale;
-    for (const paint of layer.paths) {
-      const order = index === 0 ? 0 : index / Math.max(1, total - 1) * 0.75;
-      const color = parseColor(paint.color);
-      const path = flatten(paint.commands, unit);
-      for (let subpath = 0; subpath < path.starts.length; subpath++) {
-        const count = path.counts[subpath];
-        if (count < 2) continue;
-        if (paint.stroke) strokeSubpath(writer, path.points, path.starts[subpath], count, path.closed[subpath], color, order, paint.width * unit);
-        else fillSubpath(writer, path.points, path.starts[subpath], count, color, order);
-      }
-      index++;
-    }
-    return writer.data();
-  });
-}
-
 
 export function rectangleMeshData(color: string, width: number, height: number): MeshData {
   const [r, g, b] = parseColor(color);

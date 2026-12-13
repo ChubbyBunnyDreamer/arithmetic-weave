@@ -1,8 +1,8 @@
 import { PixiSurface } from './pixi-surface';
-import type { GeometryScene } from './render';
+import type { MeshScene } from './render';
 import type { Project } from './model';
 
-export async function renderPngWithPixi(scene: GeometryScene, project: Project, width: number, height: number, transparent: boolean) {
+export async function renderPngWithPixi(scene: MeshScene, project: Project, width: number, height: number, transparent: boolean) {
   const canvas = document.createElement('canvas');
   let failed = false;
   const surface = new PixiSurface(canvas, () => { failed = true; });

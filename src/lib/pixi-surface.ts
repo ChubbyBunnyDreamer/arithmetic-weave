@@ -1,5 +1,5 @@
 import type { PixiCommand, PixiReply } from '../pixi.worker';
-import type { FrameViewport, GeometryScene } from './render';
+import type { FrameViewport, MeshScene } from './render';
 
 type Camera = Omit<FrameViewport, 'density'>;
 
@@ -32,11 +32,13 @@ export class PixiSurface {
     return this.send({ type: 'init', canvas, preserveDrawingBuffer }, [canvas]);
   }
 
-  async exportPng(scene: GeometryScene, width: number, height: number, background: string, transparent = false) {
+  async exportPng(scene: MeshScene, width: number, height: number, background: string, transparent = false) {
     if (!this.camera) this.setCamera({ width, height, artWidth: width, artHeight: height, scale: 1, x: 0, y: 0 });
     const reply = await this.send({ type: 'export', scene, width, height, background, transparent,
       camera: { ...this.camera, width, height, artWidth: width, artHeight: height, scale: 1, x: 0, y: 0, density: 1 },
-      rotation: 0, twist: 0 }, scene.layers.flatMap(layer => layer.paths.map(path => path.commands.buffer)));
+      rotation: 0, twist: 0 }, scene.layers.flatMap(layer => [
+        layer.mesh.positions.buffer, layer.mesh.colors.buffer, layer.mesh.orders.buffer, layer.mesh.indices.buffer,
+      ]));
     if (!reply.blob) throw new Error('The GPU PNG export returned no image.');
     return reply.blob;
   }
@@ -56,14 +58,16 @@ export class PixiSurface {
     this.flushView();
   }
 
-  async draw(scene: GeometryScene, width: number, height: number, background: string, rotation: number, creation = false) {
+  async draw(scene: MeshScene, width: number, height: number, background: string, rotation: number, creation = false) {
     if (!this.camera) throw new Error('The WebGL viewport is unavailable.');
     this.rotation = rotation;
     this.twist = 0;
     this.onPresented = undefined;
     this.redraw = false;
     await this.send({ type: 'draw', scene, width, height, background, rotation, twist: this.twist, camera: this.camera, creation },
-      scene.layers.flatMap(layer => layer.paths.map(path => path.commands.buffer)));
+      scene.layers.flatMap(layer => [
+        layer.mesh.positions.buffer, layer.mesh.colors.buffer, layer.mesh.orders.buffer, layer.mesh.indices.buffer,
+      ]));
     this.flushView();
   }
 

@@ -14,7 +14,8 @@ type View = Point & { zoom: number };
 type Camera = Omit<FrameViewport, 'density'>;
 const initialView: View = { zoom: 1, x: 0, y: 0 };
 const zoomSettleDelay = 650;
-const playbackInterval = 1000 / 30;
+const playbackInterval = 1000 / 60;
+const cpuPlaybackInterval = 1000 / 30;
 const editPreviewDelay = 100;
 const deepZoomMargin = 32;
 const clampZoom = (zoom: number) => Math.min(4, Math.max(0.5, zoom));
@@ -109,7 +110,7 @@ export default function Artboard({ project, creation, playing, editing, clock, p
     void Promise.resolve().then(async () => {
       if (!active) return;
       if (typeof surface.transferControlToOffscreen !== 'function') return;
-      const gl = document.createElement('canvas').getContext('webgl2', { failIfMajorPerformanceCaveat: true });
+      const gl = document.createElement('canvas').getContext('webgl2', { powerPreference: 'high-performance' });
       if (!gl) return;
       const debug = gl.getExtension('WEBGL_debug_renderer_info');
       const software = debug && /swiftshader|llvmpipe|softpipe|software rasterizer/i.test(gl.getParameter(debug.UNMASKED_RENDERER_WEBGL));
@@ -285,6 +286,25 @@ export default function Artboard({ project, creation, playing, editing, clock, p
     return clock.current;
   }, [clock]);
 
+  const observeFrameTime = useCallback((elapsed: number) => {
+    const samples = renderSamples.current;
+    samples.push(elapsed);
+    if (samples.length > 12) samples.shift();
+    const median = samples.slice().sort((a, b) => a - b)[Math.floor(samples.length / 2)];
+    if (median > 18) {
+      slowFrames.current++; fastFrames.current = 0;
+      if (slowFrames.current >= 10) {
+        slowFrames.current = 0;
+        setResolutionScale(previous => previous > 0.5 ? Math.max(0.5, previous * 0.75) : previous);
+      }
+    } else if (median < 16) {
+      fastFrames.current++; slowFrames.current = 0;
+      if (fastFrames.current >= 60) {
+        fastFrames.current = 0;
+        setResolutionScale(previous => previous < 1 ? Math.min(1, previous / 0.75) : previous);
+      }
+    }
+  }, []);
   useLayoutEffect(() => {
     let active = true;
     // Rotation is common to all layers, so it only changes the artwork transform.
@@ -326,6 +346,7 @@ export default function Artboard({ project, creation, playing, editing, clock, p
       last = now;
       if (gpuStaticTransform) {
         if (now - lastRotationFrame + 0.5 >= playbackInterval) {
+          if (lastRotationFrame !== -Infinity) observeFrameTime(elapsed);
           position(true);
           lastRotationFrame = now;
         }
@@ -342,7 +363,7 @@ export default function Artboard({ project, creation, playing, editing, clock, p
     document.addEventListener('visibilitychange', resume);
     frame = requestAnimationFrame(tick);
     return () => { active = false; cancelAnimationFrame(frame); document.removeEventListener('visibilitychange', resume); };
-  }, [playing, speed, clock, presentedTime, artWidth, artHeight, project.motion.time, changesWithTime, discretePlayback, readDiscreteClock, gpu, gpuStaticTransform, motion.twist, motion.speed, motion.amplitude]);
+  }, [playing, speed, clock, presentedTime, artWidth, artHeight, project.motion.time, changesWithTime, discretePlayback, readDiscreteClock, gpu, gpuStaticTransform, motion.twist, motion.speed, motion.amplitude, observeFrameTime]);
 
   const gpuGeometryAnimation = changesWithTime && !gpuStaticTransform;
   const poseTime = gpuStaticTransform ? 0 : changesWithTime ? motion.time : 0;
@@ -384,14 +405,14 @@ export default function Artboard({ project, creation, playing, editing, clock, p
     samples.push(elapsed);
     if (samples.length > 8) samples.shift();
     const median = samples.slice().sort((a, b) => a - b)[Math.floor(samples.length / 2)];
-    if (median > 50) {
+    if (median > 18) {
       slowFrames.current++; fastFrames.current = 0;
       if (slowFrames.current >= 3) {
         slowFrames.current = 0;
-        if (sceneQuality < 2) setSceneQuality(Math.min(2, sceneQuality * 1.25));
+        if (sceneQuality < 4) setSceneQuality(Math.min(4, sceneQuality * 1.5));
         else if (resolutionScale > 0.5) setResolutionScale(Math.max(0.5, resolutionScale * 0.75));
       }
-    } else if (median < 20) {
+    } else if (median < 14) {
       fastFrames.current++; slowFrames.current = 0;
       if (fastFrames.current >= 30) {
         fastFrames.current = 0;
@@ -590,9 +611,9 @@ export default function Artboard({ project, creation, playing, editing, clock, p
       try { await draw(); if ((rasterPlayback || gpuGeometryAnimation) && !discretePlayback) observeRenderTime(performance.now() - start); } finally {
         drawing = false;
         if (animatedPlayback && !discretePlayback) {
-          // Keep one latest-wins frame in flight and cap both GPU and CPU
-          // playback at the battery-first preview interval.
-          if (!document.hidden) nextFrameAt = start + playbackInterval;
+          // Keep one latest-wins frame in flight. GPU playback targets the
+          // display rate; the CPU fallback remains at its safer interval.
+          if (!document.hidden) nextFrameAt = start + (gpu ? playbackInterval : cpuPlaybackInterval);
         } else if (!stopped && animatedPlayback && discretePlayback && !document.hidden) {
           scheduleGeneration();
         }
