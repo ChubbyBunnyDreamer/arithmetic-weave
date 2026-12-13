@@ -668,6 +668,7 @@ test('culls offscreen preview strokes within raster antialiasing tolerance', asy
 });
 
 test('uses latest-wins GPU geometry at a capped playback rate', async ({ page, isMobile }) => {
+  test.skip(isMobile, 'The GPU playback benchmark is covered on desktop.');
   await page.addInitScript(() => {
     const getExtension = WebGL2RenderingContext.prototype.getExtension;
     WebGL2RenderingContext.prototype.getExtension = function (name: string) {
