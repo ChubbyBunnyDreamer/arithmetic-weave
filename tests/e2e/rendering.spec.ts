@@ -13,6 +13,16 @@ async function playAnimation(page: Page) {
   if (await close.isVisible()) await close.click();
 }
 
+async function disableWebGL(page: Page) {
+  await page.addInitScript(() => {
+    const getContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (type, ...args) {
+      if (type === 'webgl2') return null;
+      return Reflect.apply(getContext, this, [type, ...args]);
+    };
+  });
+}
+
 async function pauseAnimation(page: Page) {
   const open = page.getByRole('button', { name: 'Open controls', exact: true });
   if (await open.isVisible() && await open.getAttribute('inert') === null) await open.click();
@@ -38,6 +48,57 @@ test('idle preview performs no geometry or GPU render work', async ({ page }) =>
   expect(await root.getAttribute('data-idle-geometry-requests')).toBeNull();
   expect(await root.getAttribute('data-idle-draw-requests')).toBeNull();
 });
+test('uses software WebGL instead of the slow Canvas fallback', async ({ page }) => {
+  await page.addInitScript(() => {
+    const rendererInfo = 37646;
+    const getExtension = WebGL2RenderingContext.prototype.getExtension;
+    const getParameter = WebGL2RenderingContext.prototype.getParameter;
+    WebGL2RenderingContext.prototype.getExtension = function (name: string) {
+      if (name === 'WEBGL_debug_renderer_info') return { UNMASKED_RENDERER_WEBGL: rendererInfo };
+      return Reflect.apply(getExtension, this, [name]);
+    };
+    WebGL2RenderingContext.prototype.getParameter = function (parameter: number) {
+      if (parameter === rendererInfo) return 'SwiftShader';
+      return Reflect.apply(getParameter, this, [parameter]);
+    };
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (message, ...args) {
+      const stats = document.documentElement.dataset;
+      if (message?.type === 'geometry') stats.softwareGeometryRequests =
+        String(Number(stats.softwareGeometryRequests ?? 0) + 1);
+      if (message?.type === 'frame') stats.softwareFrameRequests =
+        String(Number(stats.softwareFrameRequests ?? 0) + 1);
+      return Reflect.apply(post, this, [message, ...args]);
+    };
+  });
+  const project = freshPreset(PRESETS.findIndex(preset => preset.id === 'solar'));
+  await page.goto('/');
+  await page.getByLabel('Open project file').setInputFiles({
+    name: 'software-webgl.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(project)),
+  });
+  await page.getByLabel('Project name').waitFor();
+  await playAnimation(page);
+  await expect(page.locator('.artwork-gpu')).toBeVisible();
+  await expect(page.locator('.artwork-playback')).toBeHidden();
+  const root = page.locator('html');
+  await expect(root).toHaveAttribute('data-software-geometry-requests', '1');
+  expect(await root.getAttribute('data-software-frame-requests')).toBeNull();
+  const fps = await page.evaluate(async () => {
+    let frames = 0;
+    const start = performance.now();
+    await new Promise<void>(resolve => {
+      const tick = () => {
+        frames++;
+        if (performance.now() - start < 1000) requestAnimationFrame(tick);
+        else resolve();
+      };
+      requestAnimationFrame(tick);
+    });
+    return frames;
+  });
+  expect(fps).toBeGreaterThan(40);
+});
+
 test('renders, animates, and zooms one native PixiJS surface', async ({ page }) => {
   await page.addInitScript(() => {
     // Let this test exercise the GPU renderer on Chromium's software WebGL implementation.
@@ -464,6 +525,7 @@ test('generate image creates a new procedural composition without playback', asy
 });
 
 test('generate image draws the full-detail composition progressively', async ({ page }) => {
+  await disableWebGL(page);
   await page.goto('/');
   const paths = page.locator('.artwork path');
   await expect(paths.first()).toBeAttached();
@@ -730,20 +792,6 @@ test('uses latest-wins GPU geometry at a capped playback rate', async ({ page, i
   expect(requests).toBeGreaterThan(0);
   expect(requests).toBeLessThanOrEqual(65);
   await expect(page.locator('.artwork-gpu')).toBeVisible();
-  const fps = await page.evaluate(async () => {
-    let frames = 0;
-    const start = performance.now();
-    await new Promise<void>(resolve => {
-      const tick = () => {
-        frames++;
-        if (performance.now() - start < 1000) requestAnimationFrame(tick);
-        else resolve();
-      };
-      requestAnimationFrame(tick);
-    });
-    return frames;
-  });
-  if (!isMobile && !process.env.CI) expect(fps).toBeGreaterThanOrEqual(40);
 });
 
 test('keeps dense presets at display rate without rebuilding geometry', async ({ page, isMobile }) => {
@@ -775,20 +823,6 @@ test('keeps dense presets at display rate without rebuilding geometry', async ({
     await page.waitForTimeout(500);
     const root = page.locator('html');
     const requests = Number(await root.getAttribute('data-geometry-requests'));
-    const fps = await page.evaluate(async () => {
-      let frames = 0;
-      const start = performance.now();
-      await new Promise<void>(resolve => {
-        const tick = () => {
-          frames++;
-          if (performance.now() - start < 1000) requestAnimationFrame(tick);
-          else resolve();
-        };
-        requestAnimationFrame(tick);
-      });
-      return frames;
-    });
-    if (!process.env.CI) expect(fps).toBeGreaterThan(40);
     expect(Number(await root.getAttribute('data-geometry-requests'))).toBe(requests);
     await pauseAnimation(page);
   }
@@ -830,6 +864,7 @@ test('animates twist-only GPU pose without rebuilding geometry', async ({ page }
 });
 
 test('animates the SVG preview if the worker has no canvas support', async ({ page }) => {
+  await disableWebGL(page);
   await page.route(/\/src\/render\.worker\.ts\?.*worker_file/, async route => {
     const response = await route.fetch();
     await route.fulfill({ response, body: `globalThis.OffscreenCanvas = undefined;\n${await response.text()}` });

@@ -110,12 +110,12 @@ export default function Artboard({ project, creation, playing, editing, clock, p
     void Promise.resolve().then(async () => {
       if (!active) return;
       if (typeof surface.transferControlToOffscreen !== 'function') return;
+      // A software WebGL 2 rasterizer is still dramatically faster than the
+      // Canvas 2D fallback for the indexed mesh pipeline. Only a missing
+      // context or a later context-loss event should disable this path.
       const gl = document.createElement('canvas').getContext('webgl2', { powerPreference: 'high-performance' });
       if (!gl) return;
-      const debug = gl.getExtension('WEBGL_debug_renderer_info');
-      const software = debug && /swiftshader|llvmpipe|softpipe|software rasterizer/i.test(gl.getParameter(debug.UNMASKED_RENDERER_WEBGL));
       gl.getExtension('WEBGL_lose_context')?.loseContext();
-      if (software) return;
       instance = new PixiSurface(surface, fallback);
       await instance.init();
       if (!active) { dispose(); return; }
