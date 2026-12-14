@@ -5,6 +5,8 @@ export const meshVertex = `
 in vec2 aPosition;
 in vec4 aColor;
 in float aOrder;
+in float aJoint;
+in vec2 aJointDirection;
 
 out vec4 vColor;
 out float vOrder;
@@ -17,9 +19,9 @@ uniform vec4 uColor;
 uniform float uPoseBreath;
 
 void main() {
-  // Breathing is a uniform radial scale around the artwork centre. It must
-  // never shear or rotate the composition around an axis.
-  vec2 position = aPosition * (1.0 + uPoseBreath);
+  // Joint-local breathing: only bendy spans move, and only along their own
+  // normals. Straight spans and the composition centre remain stationary.
+  vec2 position = aPosition + aJointDirection * uPoseBreath * aJoint;
   mat3 modelViewProjectionMatrix = uProjectionMatrix * uWorldTransformMatrix * uTransformMatrix;
   gl_Position = vec4((modelViewProjectionMatrix * vec3(position, 1.0)).xy, 0.0, 1.0);
   vColor = vec4(aColor.rgb * aColor.a, aColor.a) * uColor * uWorldColorAlpha;
@@ -73,6 +75,8 @@ struct VertexInput {
   @location(0) aPosition: vec2<f32>,
   @location(1) aColor: vec4<f32>,
   @location(2) aOrder: f32,
+  @location(3) aJoint: f32,
+  @location(4) aJointDirection: vec2<f32>,
 };
 
 struct VertexOutput {
@@ -83,8 +87,9 @@ struct VertexOutput {
 
 @vertex
 fn mainVertex(input: VertexInput) -> VertexOutput {
-  // Uniform radial breathing only: no rotation and no cross-axis shear.
-  let position = input.aPosition * (1.0 + creationUniforms.uPoseBreath);
+  // Joint-local breathing only: no rotation and no cross-axis shear.
+  let position = input.aPosition
+    + input.aJointDirection * creationUniforms.uPoseBreath * input.aJoint;
   let transformed = globalUniforms.uProjectionMatrix
     * globalUniforms.uWorldTransformMatrix
     * localUniforms.uTransformMatrix
@@ -136,15 +141,15 @@ export class ArtworkShader extends Shader {
 
   setPose(_rotation: number, breath: number) {
     const uniforms = this.creation.uniforms as { uPoseBreath: number; update: () => void };
-    // The UI amplitude is a deformation amount, not radians. Map it to a
-    // bounded radial scale delta so the maximum setting breathes, not explodes.
-    uniforms.uPoseBreath = Math.max(-0.24, Math.min(0.24, breath * 0.12));
+    // The UI amplitude is a deformation amount, not radians. Map it to a small
+    // joint-local displacement so the maximum setting breathes, not explodes.
+    uniforms.uPoseBreath = Math.max(-0.025, Math.min(0.025, breath * 0.012));
     this.creation.update();
   }
 
   getPose() {
     const uniforms = this.creation.uniforms as { uPoseBreath: number };
-    return { rotation: 0, twist: uniforms.uPoseBreath / 0.12 };
+    return { rotation: 0, twist: uniforms.uPoseBreath / 0.012 };
   }
 }
 
@@ -158,6 +163,8 @@ export class ArtworkMesh extends Mesh<Geometry, ArtworkShader> {
     setBuffer(geometry, 'aPosition', data.positions);
     setBuffer(geometry, 'aColor', data.colors);
     setBuffer(geometry, 'aOrder', data.orders);
+    setBuffer(geometry, 'aJoint', data.jointWeights);
+    setBuffer(geometry, 'aJointDirection', data.jointDirections);
     setBuffer(geometry, 'indexBuffer', data.indices);
     geometry.indexCount = data.indices.length;
     geometry.emit('update', geometry);
@@ -174,12 +181,16 @@ export function meshGeometry(data: MeshData) {
   const positionBuffer = new Buffer({ data: data.positions, usage: BufferUsage.VERTEX | BufferUsage.COPY_DST, shrinkToFit: false });
   const colorBuffer = new Buffer({ data: data.colors, usage: BufferUsage.VERTEX | BufferUsage.COPY_DST, shrinkToFit: false });
   const orderBuffer = new Buffer({ data: data.orders, usage: BufferUsage.VERTEX | BufferUsage.COPY_DST, shrinkToFit: false });
+  const jointBuffer = new Buffer({ data: data.jointWeights, usage: BufferUsage.VERTEX | BufferUsage.COPY_DST, shrinkToFit: false });
+  const jointDirectionBuffer = new Buffer({ data: data.jointDirections, usage: BufferUsage.VERTEX | BufferUsage.COPY_DST, shrinkToFit: false });
   const indexBuffer = new Buffer({ data: data.indices, usage: BufferUsage.INDEX | BufferUsage.COPY_DST, shrinkToFit: false });
   return new Geometry({
     attributes: {
       aPosition: { buffer: positionBuffer, format: 'float32x2' },
       aColor: { buffer: colorBuffer, format: 'float32x4' },
       aOrder: { buffer: orderBuffer, format: 'float32' },
+      aJoint: { buffer: jointBuffer, format: 'float32' },
+      aJointDirection: { buffer: jointDirectionBuffer, format: 'float32x2' },
     },
     indexBuffer,
     indexCount: data.indices.length,

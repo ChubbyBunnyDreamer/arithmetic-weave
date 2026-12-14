@@ -725,6 +725,13 @@ test('ignores legacy rotation during build-then-breathe playback', async ({ page
       if (message?.type === 'draw') {
         document.documentElement.dataset.lastDrawRotation = String(message.rotation);
         document.documentElement.dataset.lastDrawBreath = String(message.twist);
+        let jointMax = 0, jointDirectionsFinite = true;
+        for (const layer of message.scene?.layers ?? []) {
+          for (const weight of layer.mesh.jointWeights) jointMax = Math.max(jointMax, weight);
+          for (const direction of layer.mesh.jointDirections) if (!Number.isFinite(direction)) jointDirectionsFinite = false;
+        }
+        document.documentElement.dataset.maxJointWeight = String(jointMax);
+        document.documentElement.dataset.jointDirectionsFinite = String(jointDirectionsFinite);
       }
       return Reflect.apply(post, this, [message, ...args]);
     };
@@ -741,6 +748,8 @@ test('ignores legacy rotation during build-then-breathe playback', async ({ page
   const canvas = page.locator('.artwork-gpu');
   await canvas.waitFor({ state: 'visible' });
   await expect(page.locator('html')).toHaveAttribute('data-last-draw-rotation', '0');
+  await expect(Number(await page.locator('html').getAttribute('data-max-joint-weight'))).toBeGreaterThan(0);
+  await expect(page.locator('html')).toHaveAttribute('data-joint-directions-finite', 'true');
   await page.waitForTimeout(3000);
   await expect(page.locator('html')).toHaveAttribute('data-last-view-rotation', '0');
   await expect(Number(await page.locator('html').getAttribute('data-last-view-breath'))).toBeGreaterThan(0);
@@ -1096,7 +1105,11 @@ test('pans an in-flight animation at 400% and discards obsolete frames on zoom a
   await expect(canvas).toBeHidden();
   await expect(paths.first()).toBeVisible();
   expect(Number(displayedTime)).toBeGreaterThan(0);
-  await expect(root).toHaveAttribute('data-paused-preview-time', displayedTime!);
+  // The held frame has not been delivered to the app yet, so pausing must use
+  // the last safely delivered playhead rather than the obsolete held request.
+  const pausedPreviewTime = Number(await root.getAttribute('data-paused-preview-time'));
+  expect(pausedPreviewTime).toBeGreaterThan(0);
+  expect(pausedPreviewTime).toBeLessThanOrEqual(Number(displayedTime));
   expect(await curveCount()).toBe(fullCurves);
   await release();
   await expect(canvas).toBeHidden();

@@ -11,6 +11,8 @@ function validateMesh(mesh: MeshData, label: string) {
   expect(vertexCount, `${label}: vertex count`).toBeGreaterThan(0);
   expect(mesh.colors, `${label}: color buffer`).toHaveLength(vertexCount * 4);
   expect(mesh.orders, `${label}: order buffer`).toHaveLength(vertexCount);
+  expect(mesh.jointWeights, `${label}: joint-weight buffer`).toHaveLength(vertexCount);
+  expect(mesh.jointDirections, `${label}: joint-direction buffer`).toHaveLength(vertexCount * 2);
   expect(mesh.indices.length, `${label}: index count`).toBeGreaterThanOrEqual(3);
   expect(mesh.indices.length % 3, `${label}: triangle count`).toBe(0);
   expect(new Set(mesh.indices).size, `${label}: every vertex is indexed`).toBe(vertexCount);
@@ -141,18 +143,58 @@ describe('GPU mesh batching', () => {
     expect(program.layout[2]?.creationUniforms).toBe(0);
   });
 
-  it('breathes with uniform radial scaling and no cross-axis shear', () => {
+  it('breathes at mesh joints without rotating or shearing', () => {
     expect(meshFragment).toContain('uniform float uCreationProgress;');
     expect(meshFragment).not.toContain('uPoseBreath');
-    expect(meshVertex).toContain('uniform float uPoseBreath;');
-    expect(meshVertex).toContain('aPosition * (1.0 + uPoseBreath)');
+    expect(meshVertex).toContain('in float aJoint;');
+    expect(meshVertex).toContain('in vec2 aJointDirection;');
+    expect(meshVertex).toContain('aJointDirection * uPoseBreath * aJoint');
+    expect(meshVertex).not.toContain('aPosition * (1.0 + uPoseBreath)');
     expect(meshVertex).not.toContain('uPoseRotation');
     expect(meshVertex).not.toContain('uPoseTwist');
     expect(meshVertex).not.toMatch(/position\.x\s*\+[^;]*position\.y/);
     expect(meshVertex).not.toMatch(/position\.y\s*-[^;]*position\.x/);
+    expect(meshWgsl).toContain('aJointDirection');
     expect(meshWgsl).toContain('uPoseBreath');
     expect(meshWgsl).not.toContain('uPoseRotation');
     expect(meshWgsl).not.toContain('uPoseTwist');
+  });
+
+  it('weights stroke joints and pushes opposite stroke sides along their normals', () => {
+    const path = new MeshPath(1, 0.12);
+    path.moveTo(-1, 0);
+    path.lineTo(0, 0);
+    path.lineTo(1, 0.25);
+    const writer = new MeshWriter();
+    path.emit(writer, [1, 0.5, 0.25], 0.04, 0);
+    const mesh = writer.data();
+    // MeshPath emits a left/right pair for every centreline sample.
+    const straightStart = mesh.jointWeights[0];
+    const joint = mesh.jointWeights[2];
+    const straightEnd = mesh.jointWeights[mesh.jointWeights.length - 1];
+    expect(joint).toBeGreaterThan(straightStart);
+    expect(joint).toBeGreaterThan(straightEnd);
+    for (let index = 0; index < mesh.jointWeights.length; index += 2) {
+      const leftX = mesh.jointDirections[index * 2];
+      const leftY = mesh.jointDirections[index * 2 + 1];
+      const rightX = mesh.jointDirections[(index + 1) * 2];
+      const rightY = mesh.jointDirections[(index + 1) * 2 + 1];
+      expect(leftX * rightX + leftY * rightY).toBeCloseTo(-1, 5);
+      expect(Math.hypot(leftX, leftY)).toBeCloseTo(1, 5);
+      expect(Math.hypot(rightX, rightY)).toBeCloseTo(1, 5);
+    }
+  });
+
+  it('breathes filled polygon corners away from their local centroid', () => {
+    const mesh = meshFromPaths([polygonRings([
+      [-5, -5], [5, -5], [5, 5], [-5, 5],
+    ])]);
+    expect(mesh.jointWeights.length).toBeGreaterThan(0);
+    for (const weight of mesh.jointWeights) expect(weight).toBeGreaterThan(0.5);
+    for (let index = 0; index < mesh.jointWeights.length; index++) {
+      const x = mesh.jointDirections[index * 2], y = mesh.jointDirections[index * 2 + 1];
+      expect(Math.hypot(x, y)).toBeCloseTo(1, 5);
+    }
   });
 
   it('creates a reusable opaque background quad', () => {

@@ -36,7 +36,7 @@ export class PixiSurface {
     const reply = await this.send({ type: 'export', scene, width, height, background, transparent,
       camera: { ...this.camera, width, height, artWidth: width, artHeight: height, scale: 1, x: 0, y: 0, density: 1 },
       rotation: 0, twist: 0 }, scene.layers.flatMap(layer => [
-        layer.mesh.positions.buffer, layer.mesh.colors.buffer, layer.mesh.orders.buffer, layer.mesh.indices.buffer,
+        layer.mesh.positions.buffer, layer.mesh.colors.buffer, layer.mesh.orders.buffer, layer.mesh.jointWeights.buffer, layer.mesh.jointDirections.buffer, layer.mesh.indices.buffer,
       ]));
     if (!reply.blob) throw new Error('The GPU PNG export returned no image.');
     return reply.blob;
@@ -76,7 +76,7 @@ export class PixiSurface {
     await this.send({ type: 'draw', scene, width, height, background, rotation: 0, twist: this.breath,
       camera: this.camera, creation, includeBackground },
       scene.layers.flatMap(layer => [
-        layer.mesh.positions.buffer, layer.mesh.colors.buffer, layer.mesh.orders.buffer, layer.mesh.indices.buffer,
+        layer.mesh.positions.buffer, layer.mesh.colors.buffer, layer.mesh.orders.buffer, layer.mesh.jointWeights.buffer, layer.mesh.jointDirections.buffer, layer.mesh.indices.buffer,
       ]));
     this.flushView();
   }

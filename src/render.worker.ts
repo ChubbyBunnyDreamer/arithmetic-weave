@@ -37,7 +37,7 @@ worker.onmessage = async ({ data }: MessageEvent<RenderRequest | FrameRequest | 
       if (!frameProject) { worker.postMessage({ id }); return; }
       const geometry = await buildMeshScene(frameProject, data, work, data.view);
       worker.postMessage({ id, geometry }, geometry.layers.flatMap(layer => [
-        layer.mesh.positions.buffer, layer.mesh.colors.buffer, layer.mesh.orders.buffer, layer.mesh.indices.buffer,
+        layer.mesh.positions.buffer, layer.mesh.colors.buffer, layer.mesh.orders.buffer, layer.mesh.jointWeights.buffer, layer.mesh.jointDirections.buffer, layer.mesh.indices.buffer,
       ]));
       return;
     }

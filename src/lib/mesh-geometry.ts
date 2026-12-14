@@ -4,6 +4,8 @@ export type MeshData = {
   positions: Float32Array;
   colors: Float32Array;
   orders: Float32Array;
+  jointWeights: Float32Array;
+  jointDirections: Float32Array;
   indices: Uint32Array;
 };
 
@@ -25,6 +27,8 @@ export class MeshWriter {
   positions = new Float32Array(4096);
   colors = new Float32Array(8192);
   orders = new Float32Array(4096);
+  jointWeights = new Float32Array(4096);
+  jointDirections = new Float32Array(8192);
   indices = new Uint32Array(8192);
   private vertexCount = 0;
   private indexCount = 0;
@@ -36,14 +40,18 @@ export class MeshWriter {
     const positions = new Float32Array(size * 2); positions.set(this.positions); this.positions = positions;
     const colors = new Float32Array(size * 4); colors.set(this.colors); this.colors = colors;
     const orders = new Float32Array(size); orders.set(this.orders); this.orders = orders;
+    const jointWeights = new Float32Array(size); jointWeights.set(this.jointWeights); this.jointWeights = jointWeights;
+    const jointDirections = new Float32Array(size * 2); jointDirections.set(this.jointDirections); this.jointDirections = jointDirections;
   }
 
-  vertex(x: number, y: number, color: RGB, order: number) {
+  vertex(x: number, y: number, color: RGB, order: number, jointWeight = 0, jointX = 0, jointY = 0) {
     this.grow(1);
     const index = this.vertexCount++;
     this.positions[index * 2] = x; this.positions[index * 2 + 1] = y;
     this.colors.set(color, index * 4); this.colors[index * 4 + 3] = 1;
     this.orders[index] = order;
+    this.jointWeights[index] = Math.max(0, Math.min(1, jointWeight));
+    this.jointDirections[index * 2] = jointX; this.jointDirections[index * 2 + 1] = jointY;
     return index;
   }
 
@@ -60,6 +68,8 @@ export class MeshWriter {
       positions: this.positions.subarray(0, this.vertexCount * 2),
       colors: this.colors.subarray(0, this.vertexCount * 4),
       orders: this.orders.subarray(0, this.vertexCount),
+      jointWeights: this.jointWeights.subarray(0, this.vertexCount),
+      jointDirections: this.jointDirections.subarray(0, this.vertexCount * 2),
       indices: this.indices.subarray(0, this.indexCount),
     };
   }
@@ -180,6 +190,25 @@ function cubicSegmentCount(ax: number, ay: number, bx: number, by: number,
   return Math.max(1, Math.min(maxBezierSegments, segments));
 }
 
+function smoothstep(edge0: number, edge1: number, value: number) {
+  const t = Math.max(0, Math.min(1, (value - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
+/** A joint is a locally bendy span, not merely any sampled vertex. Straight
+ * spans receive zero weight; corners and strongly curved joins approach one. */
+function jointWeightAt(points: ArrayLike<number>, previous: number, current: number, next: number) {
+  const ax = points[current * 2] - points[previous * 2];
+  const ay = points[current * 2 + 1] - points[previous * 2 + 1];
+  const bx = points[next * 2] - points[current * 2];
+  const by = points[next * 2 + 1] - points[current * 2 + 1];
+  const aLength = Math.hypot(ax, ay), bLength = Math.hypot(bx, by);
+  if (!aLength || !bLength) return 0;
+  const dot = (ax * bx + ay * by) / (aLength * bLength);
+  const turn = Math.acos(Math.max(-1, Math.min(1, dot)));
+  return smoothstep(0.035, 0.38, turn);
+}
+
 function strokeSubpath(writer: MeshWriter, points: Float32Array, start: number, count: number,
   closed: boolean, color: RGB, order: number, width: number) {
   if (count < 2 || width <= 0) return;
@@ -196,8 +225,9 @@ function strokeSubpath(writer: MeshWriter, points: Float32Array, start: number, 
     const length = Math.hypot(dx, dy) || 1;
     const nx = -dy / length, ny = dx / length;
     const local = point - start;
-    left[local] = writer.vertex(x + nx * half, y + ny * half, color, order);
-    right[local] = writer.vertex(x - nx * half, y - ny * half, color, order);
+    const jointWeight = jointWeightAt(points, previous, point, next);
+    left[local] = writer.vertex(x + nx * half, y + ny * half, color, order, jointWeight, nx, ny);
+    right[local] = writer.vertex(x - nx * half, y - ny * half, color, order, jointWeight, -nx, -ny);
   }
   for (let i = 0; i < count - 1; i++) {
     writer.triangle(left[i], right[i], left[i + 1]);
@@ -275,18 +305,36 @@ function fillRings(writer: MeshWriter, path: FlatPath, color: RGB, order: number
 
   for (const outer of rings.filter(ring => ring.depth % 2 === 0)) {
     const holes = rings.filter(ring => ring.parent === outer);
-    const vertices: number[] = [];
+    const vertices: number[] = [], weights: number[] = [], directions: number[] = [];
     const holeIndices: number[] = [];
     for (const ring of [outer, ...holes]) {
       if (vertices.length) holeIndices.push(vertices.length / 2);
-      vertices.push(...ring.points);
+      const count = ring.points.length / 2;
+      let centroidX = 0, centroidY = 0;
+      for (let index = 0; index < count; index++) {
+        centroidX += ring.points[index * 2];
+        centroidY += ring.points[index * 2 + 1];
+      }
+      centroidX /= count; centroidY /= count;
+      for (let index = 0; index < count; index++) {
+        const previous = (index - 1 + count) % count;
+        const next = (index + 1) % count;
+        const weight = jointWeightAt(ring.points, previous, index, next);
+        const dx = ring.points[index * 2] - centroidX;
+        const dy = ring.points[index * 2 + 1] - centroidY;
+        const length = Math.hypot(dx, dy) || 1;
+        vertices.push(ring.points[index * 2], ring.points[index * 2 + 1]);
+        weights.push(weight);
+        directions.push(dx / length, dy / length);
+      }
     }
     const triangles = earcut(vertices, holeIndices, 2);
     if (!triangles.length) continue;
-    const indices = vertices.reduce<number[]>((mapped, _, index) => {
-      if (index % 2 === 0) mapped.push(writer.vertex(vertices[index], vertices[index + 1], color, order));
-      return mapped;
-    }, []);
+    const indices: number[] = [];
+    for (let index = 0; index < weights.length; index++) {
+      indices.push(writer.vertex(vertices[index * 2], vertices[index * 2 + 1], color, order,
+        weights[index], directions[index * 2], directions[index * 2 + 1]));
+    }
     for (let index = 0; index < triangles.length; index += 3) {
       writer.triangle(indices[triangles[index]], indices[triangles[index + 1]], indices[triangles[index + 2]]);
     }
@@ -298,5 +346,11 @@ export function rectangleMeshData(color: string, width: number, height: number):
   const positions = new Float32Array([0, 0, width, 0, width, height, 0, height]);
   const colors = new Float32Array(16);
   for (let i = 0; i < 4; i++) colors.set([r, g, b, 1], i * 4);
-  return { positions, colors, orders: new Float32Array(4), indices: new Uint32Array([0, 1, 2, 0, 2, 3]) };
+  return {
+    positions, colors,
+    orders: new Float32Array(4),
+    jointWeights: new Float32Array(4),
+    jointDirections: new Float32Array(8),
+    indices: new Uint32Array([0, 1, 2, 0, 2, 3]),
+  };
 }
