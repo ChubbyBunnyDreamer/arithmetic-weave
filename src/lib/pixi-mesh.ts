@@ -1,6 +1,14 @@
 import { Buffer, BufferUsage, Geometry, GlProgram, GpuProgram, Mesh, Shader, UniformGroup } from 'pixi.js';
 import { rectangleMeshData, type MeshData } from './mesh-geometry';
 
+export const meshNetworkNodeCount = 25;
+export type MeshNetworkPose = {
+  origins: Float32Array;
+  offsets: Float32Array;
+  count: number;
+  radius: number;
+};
+
 export const meshVertex = `
 in vec2 aPosition;
 in vec4 aColor;
@@ -21,23 +29,54 @@ uniform float uPosePhase;
 uniform float uRippleStrength;
 uniform float uRippleAge;
 uniform vec2 uRippleOrigin;
+uniform float uMeshRadius;
+uniform int uMeshActiveNodes;
+uniform vec4 uMeshOrigins[25];
+uniform vec4 uMeshOffsets[25];
+
+vec2 worldToLocalVector(vec2 worldVector) {
+  mat3 model = uWorldTransformMatrix * uTransformMatrix;
+  vec2 xAxis = model[0].xy;
+  vec2 yAxis = model[1].xy;
+  float xScale = max(length(xAxis), 0.000001);
+  float yScale = max(length(yAxis), 0.000001);
+  return vec2(dot(worldVector, xAxis / xScale), dot(worldVector, yAxis / yScale)) / xScale;
+}
 
 void main() {
   // Compute the undeformed world position first. A diagonal traveling wave in
   // this space moves through the artwork instead of pulsing every joint at
-  // once. Click ripples are centered in the same space.
+  // once. Click ripples and mesh-network handles are also centered there.
   vec2 worldPosition = (uWorldTransformMatrix * uTransformMatrix * vec3(aPosition, 1.0)).xy;
   float travelingWave = sin(uPosePhase - dot(worldPosition, vec2(0.006, 0.0024)));
   float rippleDistance = distance(worldPosition, uRippleOrigin);
   float clickWave = sin(rippleDistance * 0.035 - uRippleAge * 8.0);
   float clickEnvelope = exp(-uRippleAge * 1.15) * exp(-rippleDistance * 0.0011);
-  float displacement = clamp(
-    uPoseBreath * 0.010 * travelingWave
-      + uRippleStrength * 0.014 * clickWave * clickEnvelope,
-    -0.040, 0.040);
-  // Only bendy spans move, and only along their local normals. Straight spans
-  // and the composition centre remain stationary.
-  vec2 position = aPosition + aJointDirection * displacement * aJoint;
+
+  // Each dragged network node contributes a persistent, radially fading
+  // displacement. The offsets are in world pixels, so this conversion keeps
+  // deformation correct through per-layer rotation and GPU camera scaling.
+  vec2 networkDisplacement = vec2(0.0);
+  for (int node = 0; node < 25; node++) {
+    if (node >= uMeshActiveNodes) break;
+    vec2 offset = uMeshOffsets[node].xy;
+    if (dot(offset, offset) == 0.0) continue;
+    float nodeDistance = distance(worldPosition, uMeshOrigins[node].xy);
+    float falloff = 1.0 - smoothstep(0.0, max(uMeshRadius, 1.0), nodeDistance);
+    networkDisplacement += worldToLocalVector(offset * falloff);
+  }
+  float networkLength = length(networkDisplacement);
+  if (networkLength > 0.24) networkDisplacement *= 0.24 / networkLength;
+
+  vec2 radialLocal = worldToLocalVector(worldPosition - uRippleOrigin);
+  float radialLength = length(radialLocal);
+  vec2 rippleDirection = radialLength > 0.00001 ? radialLocal / radialLength : aJointDirection;
+  vec2 clickDisplacement = rippleDirection
+    * uRippleStrength * 0.014 * clickWave * clickEnvelope;
+  float breathingDisplacement = clamp(uPoseBreath * 0.010 * travelingWave, -0.040, 0.040);
+
+  vec2 position = aPosition + networkDisplacement + clickDisplacement
+    + aJointDirection * breathingDisplacement * aJoint;
   mat3 modelViewProjectionMatrix = uProjectionMatrix * uWorldTransformMatrix * uTransformMatrix;
   gl_Position = vec4((modelViewProjectionMatrix * vec3(position, 1.0)).xy, 0.0, 1.0);
   vColor = vec4(aColor.rgb * aColor.a, aColor.a) * uColor * uWorldColorAlpha;
@@ -83,7 +122,11 @@ struct CreationUniforms {
   uRippleStrength: f32,
   uRippleAge: f32,
   uRippleOrigin: vec2<f32>,
+  uMeshRadius: f32,
+  uMeshActiveNodes: i32,
   uPadding: f32,
+  uMeshOrigins: array<vec4<f32>, 25>,
+  uMeshOffsets: array<vec4<f32>, 25>,
 };
 
 @group(0) @binding(0) var<uniform> globalUniforms: GlobalUniforms;
@@ -104,6 +147,15 @@ struct VertexOutput {
   @location(1) order: f32,
 };
 
+fn worldToLocalVector(worldVector: vec2<f32>) -> vec2<f32> {
+  let model = globalUniforms.uWorldTransformMatrix * localUniforms.uTransformMatrix;
+  let xAxis = model[0].xy;
+  let yAxis = model[1].xy;
+  let xScale = max(length(xAxis), 0.000001);
+  let yScale = max(length(yAxis), 0.000001);
+  return vec2<f32>(dot(worldVector, xAxis / xScale), dot(worldVector, yAxis / yScale)) / xScale;
+}
+
 @vertex
 fn mainVertex(input: VertexInput) -> VertexOutput {
   let worldPosition = (globalUniforms.uWorldTransformMatrix
@@ -114,13 +166,32 @@ fn mainVertex(input: VertexInput) -> VertexOutput {
   let clickWave = sin(rippleDistance * 0.035 - creationUniforms.uRippleAge * 8.0);
   let clickEnvelope = exp(-creationUniforms.uRippleAge * 1.15)
     * exp(-rippleDistance * 0.0011);
-  let displacement = clamp(
-    creationUniforms.uPoseBreath * 0.010 * travelingWave
-      + creationUniforms.uRippleStrength * 0.014 * clickWave * clickEnvelope,
-    -0.040, 0.040);
-  // Joint-local breathing only: no rotation and no cross-axis shear.
-  let position = input.aPosition
-    + input.aJointDirection * displacement * input.aJoint;
+
+  var networkDisplacement = vec2<f32>(0.0, 0.0);
+  for (var node: i32 = 0; node < creationUniforms.uMeshActiveNodes; node = node + 1) {
+    let offset = creationUniforms.uMeshOffsets[node].xy;
+    if (dot(offset, offset) == 0.0) { continue; }
+    let nodeDistance = distance(worldPosition, creationUniforms.uMeshOrigins[node].xy);
+    let falloff = 1.0 - smoothstep(0.0, max(creationUniforms.uMeshRadius, 1.0), nodeDistance);
+    networkDisplacement = networkDisplacement + worldToLocalVector(offset * falloff);
+  }
+  let networkLength = length(networkDisplacement);
+  if (networkLength > 0.24) {
+    networkDisplacement = networkDisplacement * (0.24 / networkLength);
+  }
+
+  let radialLocal = worldToLocalVector(worldPosition - creationUniforms.uRippleOrigin);
+  let radialLength = length(radialLocal);
+  let rippleDirection = select(input.aJointDirection, radialLocal / radialLength, radialLength > 0.00001);
+  let clickDisplacement = rippleDirection
+    * creationUniforms.uRippleStrength * 0.014 * clickWave * clickEnvelope;
+  let breathingDisplacement = clamp(
+    creationUniforms.uPoseBreath * 0.010 * travelingWave,
+    -0.040,
+    0.040
+  );
+  let position = input.aPosition + networkDisplacement + clickDisplacement
+    + input.aJointDirection * breathingDisplacement * input.aJoint;
   let transformed = globalUniforms.uProjectionMatrix
     * globalUniforms.uWorldTransformMatrix
     * localUniforms.uTransformMatrix
@@ -154,7 +225,11 @@ export class ArtworkShader extends Shader {
       uRippleStrength: { value: 0, type: 'f32' },
       uRippleAge: { value: 0, type: 'f32' },
       uRippleOrigin: { value: [0, 0], type: 'vec2<f32>' },
+      uMeshRadius: { value: 180, type: 'f32' },
+      uMeshActiveNodes: { value: 0, type: 'i32' },
       uPadding: { value: 0, type: 'f32' },
+      uMeshOrigins: { value: new Float32Array(meshNetworkNodeCount * 4), type: 'vec4<f32>', size: meshNetworkNodeCount },
+      uMeshOffsets: { value: new Float32Array(meshNetworkNodeCount * 4), type: 'vec4<f32>', size: meshNetworkNodeCount },
     });
     super({
       glProgram: GlProgram.from({ vertex: meshVertex, fragment: meshFragment, name: 'arithmetic-weave-mesh' }),
@@ -173,23 +248,34 @@ export class ArtworkShader extends Shader {
     this.creation.update();
   }
 
-  setBreath(breath: number, phase: number, ripple?: { x: number; y: number; age: number; strength: number }) {
+  setBreath(breath: number, phase: number, ripple?: { x: number; y: number; age: number; strength: number },
+             mesh?: MeshNetworkPose) {
     const uniforms = this.creation.uniforms as {
       uPoseBreath: number;
       uPosePhase: number;
       uRippleStrength: number;
       uRippleAge: number;
       uRippleOrigin: number[];
+      uMeshRadius: number;
+      uMeshActiveNodes: number;
+      uMeshOrigins: Float32Array;
+      uMeshOffsets: Float32Array;
       update: () => void;
     };
-    // The UI amplitude remains a bounded deformation amount. The traveling-wave
-    // and ripple terms are computed in the shader without rebuilding meshes.
+    // The UI amplitude remains a bounded deformation amount. The traveling-wave,
+    // ripple, and network terms are computed in the shader without rebuilding meshes.
     uniforms.uPoseBreath = Math.max(0, Math.min(2, breath));
     uniforms.uPosePhase = phase;
     uniforms.uRippleStrength = ripple?.strength ?? 0;
     uniforms.uRippleAge = ripple?.age ?? 0;
     uniforms.uRippleOrigin[0] = ripple?.x ?? 0;
     uniforms.uRippleOrigin[1] = ripple?.y ?? 0;
+    if (mesh) {
+      uniforms.uMeshRadius = Math.max(40, Math.min(480, mesh.radius));
+      uniforms.uMeshActiveNodes = Math.max(0, Math.min(meshNetworkNodeCount, Math.round(mesh.count)));
+      uniforms.uMeshOrigins.set(mesh.origins);
+      uniforms.uMeshOffsets.set(mesh.offsets);
+    }
     this.creation.update();
   }
 

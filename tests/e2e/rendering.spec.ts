@@ -156,6 +156,109 @@ test('idle preview performs no geometry or GPU render work', async ({ page }) =>
   expect(await root.getAttribute('data-idle-geometry-requests')).toBeNull();
   expect(await root.getAttribute('data-idle-draw-requests')).toBeNull();
 });
+test('mesh network drags and clicks the static GPU artwork without rebuilding geometry', async ({ page, isMobile }) => {
+  test.skip(isMobile, 'The desktop test covers precise pointer dragging; mobile uses the same GPU surface.');
+  await page.addInitScript(() => {
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (message, ...args) {
+      if (message?.type === 'geometry' || message?.type === 'draw') {
+        document.documentElement.dataset[`${message.type}Requests`] =
+          String(Number(document.documentElement.dataset[`${message.type}Requests`] ?? 0) + 1);
+      }
+      if (message?.type === 'view') {
+        const offsets = message.mesh?.offsets ?? [];
+        let meshOffset = 0;
+        for (let index = 0; index < offsets.length; index += 4) {
+          meshOffset = Math.max(meshOffset, Math.hypot(offsets[index], offsets[index + 1]));
+        }
+        document.documentElement.dataset.meshOffset = String(meshOffset);
+        document.documentElement.dataset.rippleStrength = String(message.ripple?.strength ?? 0);
+        document.documentElement.dataset.viewPhase = String(message.phase ?? 0);
+      }
+      return Reflect.apply(post, this, [message, ...args]);
+    };
+  });
+  await page.goto('/');
+  await page.locator('.artwork path').first().waitFor();
+  await page.getByRole('button', { name: 'Motion', exact: true }).click();
+  await page.getByLabel('Mesh network').check();
+  const canvas = page.locator('.artwork-gpu');
+  await canvas.waitFor({ state: 'visible' });
+  await expect(page.locator('.artwork')).toBeHidden();
+  await expect(page.locator('.mesh-node')).toHaveCount(25);
+  await expect(page.locator('.mesh-network-edges line')).toHaveCount(40);
+  await expect(page.locator('.artboard-host > rect')).toHaveCount(0);
+  await expect(page.locator('.artwork-gpu')).toHaveCount(1);
+
+  const node = page.locator('.mesh-node').nth(12);
+  const box = (await node.boundingBox())!;
+  const before = await canvas.screenshot();
+  const geometryBefore = Number(await page.locator('html').getAttribute('data-geometry-requests'));
+  const drawBefore = Number(await page.locator('html').getAttribute('data-draw-requests'));
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2 + 52, box.y + box.height / 2 + 27, { steps: 10 });
+  await page.mouse.up();
+  await expect.poll(async () => Number(await page.locator('html').getAttribute('data-mesh-offset'))).toBeGreaterThan(20);
+  const dragged = await canvas.screenshot();
+  expect(dragged.equals(before)).toBe(false);
+  // Dragging a network point changes only shader uniforms. Neither CPU geometry
+  // generation nor a new GPU mesh draw may run for every pointer-move sample.
+  expect(Number(await page.locator('html').getAttribute('data-geometry-requests'))).toBe(geometryBefore);
+  expect(Number(await page.locator('html').getAttribute('data-draw-requests'))).toBe(drawBefore);
+
+  await page.getByLabel('Mesh network').uncheck();
+  await expect.poll(async () => Number(await page.locator('html').getAttribute('data-mesh-offset'))).toBe(0);
+  await expect(page.locator('.mesh-node')).toHaveCount(0);
+  await expect(canvas).toBeVisible();
+  await expect(page.locator('.artwork')).toBeHidden();
+  await page.getByLabel('Mesh network').check();
+  await expect(page.locator('.mesh-node')).toHaveCount(25);
+  await expect(canvas).toBeVisible();
+
+  await page.mouse.click(box.x + box.width / 2 + 10, box.y + box.height / 2 - 10);
+  await expect.poll(async () => Number(await page.locator('html').getAttribute('data-ripple-strength'))).toBeGreaterThan(0);
+  const clicked = await canvas.screenshot();
+  expect(clicked.equals(dragged)).toBe(false);
+
+  // Camera changes must move the deformation with the artwork, not blank the
+  // static network surface or duplicate the GPU canvas.
+  await page.getByRole('button', { name: 'Zoom in', exact: true }).click();
+  await page.waitForTimeout(900);
+  await expect(canvas).toBeVisible();
+  await expect(page.locator('.artwork')).toBeHidden();
+  await expect(page.locator('.mesh-node')).toHaveCount(25);
+  await expect(page.locator('.artwork-gpu')).toHaveCount(1);
+  await expect.poll(async () => Number(await page.locator('html').getAttribute('data-mesh-offset'))).toBeGreaterThan(20);
+
+  await page.getByRole('button', { name: 'Reset mesh network', exact: true }).click();
+  await expect.poll(async () => Number(await page.locator('html').getAttribute('data-mesh-offset'))).toBe(0);
+  await expect(canvas).toBeVisible();
+  await expect(page.locator('.artwork')).toBeHidden();
+
+  // The animation path remains available and shares the same GPU surface.
+  await page.locator('.motion-buttons').getByRole('button', { name: 'Play animation', exact: true }).click();
+  await expect(canvas).toBeVisible();
+  await page.waitForTimeout(3200);
+  await expect.poll(async () => Number(await page.locator('html').getAttribute('data-view-phase'))).toBeGreaterThan(0);
+  await expect(page.locator('.artwork')).toBeHidden();
+  await expect(page.locator('.artwork-gpu')).toHaveCount(1);
+});
+
+test('mesh network falls back to the static vector when WebGL is unavailable', async ({ page }) => {
+  await disableWebGL(page);
+  await page.goto('/');
+  await page.locator('.artwork path').first().waitFor();
+  const openControls = page.getByRole('button', { name: 'Open controls', exact: true });
+  if (await openControls.isVisible()) await openControls.click();
+  await page.getByRole('button', { name: 'Motion', exact: true }).click();
+  await page.getByLabel('Mesh network').check();
+  await page.waitForTimeout(500);
+  await expect(page.locator('.artwork path').first()).toBeVisible();
+  await expect(page.locator('.artwork-gpu')).toHaveCount(0);
+  await expect(page.locator('.mesh-node')).toHaveCount(0);
+});
+
 test('uses software WebGL instead of the slow Canvas fallback', async ({ page }) => {
   await page.addInitScript(() => {
     const rendererInfo = 37646;

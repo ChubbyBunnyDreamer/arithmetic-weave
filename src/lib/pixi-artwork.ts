@@ -1,7 +1,7 @@
 import { Application, Container, DOMAdapter, WebWorkerAdapter } from 'pixi.js';
 import 'pixi.js/advanced-blend-modes';
 import type { FrameViewport, MeshScene } from './render';
-import { ArtworkMesh, ArtworkShader } from './pixi-mesh';
+import { ArtworkMesh, ArtworkShader, type MeshNetworkPose } from './pixi-mesh';
 import { meshCurveTolerance } from './mesh-geometry';
 
 export type PixiMeshState = {
@@ -54,7 +54,8 @@ export class PixiArtwork {
   }
 
   setView(camera: FrameViewport, rotation: number, twist = 0, phase = 0,
-           ripple?: { x: number; y: number; age: number; strength: number }, render = true) {
+           ripple?: { x: number; y: number; age: number; strength: number },
+           mesh?: MeshNetworkPose, render = true) {
     this.camera = camera;
     const renderer = this.app.renderer;
     if (renderer.screen.width !== camera.width || renderer.screen.height !== camera.height || renderer.resolution !== camera.density) {
@@ -62,7 +63,7 @@ export class PixiArtwork {
     }
     this.artwork.position.set(camera.x, camera.y);
     this.artwork.scale.set(camera.scale);
-    this.shader.setBreath(twist, phase, ripple);
+    this.shader.setBreath(twist, phase, ripple, mesh);
     if (render && this.hasScene) this.app.render();
   }
 

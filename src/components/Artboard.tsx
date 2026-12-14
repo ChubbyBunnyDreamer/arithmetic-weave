@@ -6,6 +6,7 @@ import { dimensions } from '../lib/model';
 import { Renderer } from '../lib/worker-client';
 import type { FrameViewport, VectorScene } from '../lib/render';
 import { PixiSurface } from '../lib/pixi-surface';
+import { meshNetworkNodeCount, type MeshNetworkPose } from '../lib/pixi-mesh';
 import VectorArtwork from './VectorArtwork';
 import { IconButton } from './Controls';
 
@@ -13,6 +14,7 @@ type Point = { x: number; y: number };
 type View = Point & { zoom: number };
 type Camera = Omit<FrameViewport, 'density'>;
 type PointerRipple = { x: number; y: number; start: number };
+type MeshOffset = { x: number; y: number };
 const initialView: View = { zoom: 1, x: 0, y: 0 };
 const zoomSettleDelay = 650;
 const playbackInterval = 1000 / 60;
@@ -27,12 +29,14 @@ function anchoredView(start: View, factor: number, from: Point, to: Point = from
   return { zoom, x: to.x - (from.x - start.x) * ratio, y: to.y - (from.y - start.y) * ratio };
 }
 
-export default function Artboard({ project, playing, editing, playbackRevision = 0, clock, presentedTime, onError, onFrame, onAutomatonFrame, onNotices, projectRevision = 0 }: {
+export default function Artboard({ project, playing, editing, playbackRevision = 0, clock, presentedTime, onError, onFrame, onAutomatonFrame, onNotices, projectRevision = 0,
+  meshNetworkEnabled = false, meshInfluence = 180, meshResetRevision = 0 }: {
   project: Project; playing: boolean; editing: boolean; playbackRevision: number; clock: MutableRefObject<number>;
   presentedTime: MutableRefObject<number | null>;
   onError: (message: string) => void; onFrame: (time: number) => void;
   onAutomatonFrame: (time: number, finished: boolean) => void;
   onNotices?: (notices: Record<string, string>) => void; projectRevision?: number;
+  meshNetworkEnabled?: boolean; meshInfluence?: number; meshResetRevision?: number;
 }) {
   const host = useRef<HTMLDivElement>(null), renderer = useRef<Renderer | null>(null);
   const [size, setSize] = useState<[number, number]>([600, 600]);
@@ -78,6 +82,13 @@ export default function Artboard({ project, playing, editing, playbackRevision =
   const drag = useRef<{ id: number; view: View; start: Point } | null>(null);
   const pointerRipple = useRef<PointerRipple | null>(null);
   const pausedRippleFrame = useRef(0);
+  const meshNetworkRef = useRef<SVGSVGElement>(null);
+  const meshOffsets = useRef<MeshOffset[]>(Array.from({ length: meshNetworkNodeCount }, () => ({ x: 0, y: 0 })));
+  const [meshOffsetsState, setMeshOffsetsState] = useState<MeshOffset[]>(meshOffsets.current);
+  const [meshViewZoom, setMeshViewZoom] = useState(1);
+  const [rippleRevision, setRippleRevision] = useState(0);
+  const meshViewZoomRef = useRef(1);
+  const meshDrag = useRef<{ id: number; node: number } | null>(null);
   const callbacks = useRef({ onError, onFrame, onAutomatonFrame, onNotices });
   callbacks.current = { onError, onFrame, onAutomatonFrame, onNotices };
 
@@ -264,6 +275,38 @@ export default function Artboard({ project, playing, editing, playbackRevision =
     setRendering(true);
     setProgress('Loading the selected preset…');
   }, [projectRevision, gpu]);
+  // A fixed 5×5 lattice gives every region a nearby draggable control point.
+  // Offsets are separate from the base positions so resizing keeps the network
+  // proportional while preserving the user's deformation.
+  const meshNodeOrigins = useMemo(() => {
+    const fractions = [0.14, 0.32, 0.5, 0.68, 0.86];
+    const nodes: Point[] = [];
+    for (const row of fractions) for (const column of fractions) {
+      nodes.push({
+        x: frameX + artWidth * fit * column,
+        y: frameY + artHeight * fit * row,
+      });
+    }
+    return nodes;
+  }, [frameX, frameY, artWidth, artHeight, fit]);
+  const createMeshPose = useCallback((offsets: MeshOffset[] = meshOffsets.current,
+    view: View = pendingView.current, influence = meshInfluence): MeshNetworkPose => {
+    const origins = new Float32Array(meshNetworkNodeCount * 4);
+    const offsetData = new Float32Array(meshNetworkNodeCount * 4);
+    let activeCount = 0;
+    for (let index = 0; index < meshNetworkNodeCount; index++) {
+      const offset = offsets[index];
+      if (offset.x === 0 && offset.y === 0) continue;
+      const base = meshNodeOrigins[index], target = activeCount++;
+      origins[target * 4] = view.x + (1 - view.zoom) * size[0] / 2 + view.zoom * base.x;
+      origins[target * 4 + 1] = view.y + (1 - view.zoom) * size[1] / 2 + view.zoom * base.y;
+      offsetData[target * 4] = view.zoom * offset.x;
+      offsetData[target * 4 + 1] = view.zoom * offset.y;
+    }
+    // Compact active nodes so an untouched network performs no per-vertex loop
+    // iterations, while dragging N points costs N rather than always 25.
+    return { origins, offsets: offsetData, count: activeCount, radius: influence * view.zoom };
+  }, [meshNodeOrigins, meshInfluence, size]);
   const applyCamera = useCallback((view: View) => {
     const [width, height] = size;
     const viewport: Camera = {
@@ -272,10 +315,24 @@ export default function Artboard({ project, playing, editing, playbackRevision =
       y: frameY * view.zoom + (1 - view.zoom) * height / 2 + view.y,
     };
     const ratio = view.zoom / (snapshotVisibleRef.current ? snapshotZoom.current : rasterZoomRef.current);
-    if (artwork.current) artwork.current.style.transform =
-      `translate3d(${view.x + (1 - ratio) * width / 2}px, ${view.y + (1 - ratio) * height / 2}px, 0) scale(${ratio})`;
+    const presentationTransform = `translate3d(${view.x + (1 - ratio) * width / 2}px, ${view.y + (1 - ratio) * height / 2}px, 0) scale(${ratio})`;
+    if (artwork.current) artwork.current.style.transform = presentationTransform;
+    // The network overlay lives in viewport coordinates and follows exactly the
+    // same camera transform as the artwork without becoming a second surface.
+    const networkTransform = `translate3d(${view.x + (1 - view.zoom) * width / 2}px, ${view.y + (1 - view.zoom) * height / 2}px, 0) scale(${view.zoom})`;
+    if (meshNetworkRef.current) meshNetworkRef.current.style.transform = networkTransform;
     activeCamera.current = { viewport, zoom: view.zoom };
-    if (gpu && showGpu) {
+    if (meshViewZoomRef.current !== view.zoom) {
+      meshViewZoomRef.current = view.zoom;
+      setMeshViewZoom(view.zoom);
+    }
+    if (gpu && (showGpu || meshNetworkEnabled)) {
+      // Camera space, not canvas space, owns network origins. Keep the CPU copy
+      // in sync before a direct GPU camera update so pan and zoom move the
+      // deformation with the artwork instead of leaving it behind.
+      if (meshNetworkEnabled && !(interactionRef.current && gpuInteractionBase.current)) {
+        gpu.updateMesh(createMeshPose(undefined, view));
+      }
       const base = gpuInteractionBase.current;
       if (interactionRef.current && base) {
         const ratio = viewport.scale / base.scale;
@@ -290,7 +347,7 @@ export default function Artboard({ project, playing, editing, playbackRevision =
     }
     positionCanvas();
     requestCameraFrame.current?.();
-  }, [size, artWidth, artHeight, fit, frameX, frameY, gpu, positionCanvas, playing, showGpu, resolutionScale]);
+  }, [size, artWidth, artHeight, fit, frameX, frameY, gpu, positionCanvas, playing, showGpu, meshNetworkEnabled, resolutionScale, createMeshPose]);
   const updateCamera = useRef(applyCamera);
   useLayoutEffect(() => {
     updateCamera.current = applyCamera;
@@ -307,6 +364,20 @@ export default function Artboard({ project, playing, editing, playbackRevision =
       try { gpu.setCamera(activeCamera.current.viewport, resolutionScale); } catch { disableGpu.current(); }
     }
   }, [playing, gpu, resolutionScale]);
+
+  // Disabling the network must also remove its shader deformation. Otherwise a
+  // hidden interaction could continue to affect animation or a later redraw.
+  useEffect(() => {
+    if (!gpu || meshNetworkEnabled) return;
+    gpu.clearMesh();
+  }, [gpu, meshNetworkEnabled]);
+
+  useEffect(() => {
+    meshOffsets.current = Array.from({ length: meshNetworkNodeCount }, () => ({ x: 0, y: 0 }));
+    setMeshOffsetsState(meshOffsets.current);
+    pointerRipple.current = null;
+    if (gpu && meshNetworkEnabled) gpu.setMesh(createMeshPose(meshOffsets.current));
+  }, [projectRevision, meshResetRevision]);
 
   const { layers, seed, background, aspect, motion } = project;
   const twist = motion.twist && motion.amplitude > 0;
@@ -424,12 +495,12 @@ export default function Artboard({ project, playing, editing, playbackRevision =
         }
       }
       if (gpuPlayback) {
-        gpu.setBreath(amplitude, phase, rippleData, present ? () => { if (active) presentedTime.current = time; } : undefined);
+        gpu.setBreath(amplitude, phase, rippleData, meshNetworkEnabled ? createMeshPose() : undefined, present ? () => { if (active) presentedTime.current = time; } : undefined);
       }
       if (!gpuPlayback || !showGpu) {
         // The CPU fallback already animates geometry through its recipe. Do not
         // add a second DOM shear here.
-        rotationGroup.current?.setAttribute('transform', 'none');
+        rotationGroup.current?.removeAttribute('transform');
         if (present) presentedTime.current = time;
       }
     };
@@ -481,7 +552,7 @@ export default function Artboard({ project, playing, editing, playbackRevision =
     document.addEventListener('visibilitychange', resume);
     frame = requestAnimationFrame(tick);
     return () => { active = false; cancelAnimationFrame(frame); document.removeEventListener('visibilitychange', resume); };
-  }, [playing, playbackRevision, speed, clock, presentedTime, artWidth, artHeight, project.motion.time, changesWithTime, discretePlayback, readDiscreteClock, gpu, gpuStaticTransform, gpuRevealMotion, motion.twist, motion.speed, motion.amplitude, observeFrameTime]);
+  }, [playing, playbackRevision, speed, clock, presentedTime, artWidth, artHeight, project.motion.time, changesWithTime, discretePlayback, readDiscreteClock, gpu, gpuStaticTransform, gpuRevealMotion, motion.twist, motion.speed, motion.amplitude, observeFrameTime, meshNetworkEnabled, createMeshPose]);
 
   // Clicks remain interactive while paused: the shader owns the ripple, so this
   // does not rebuild geometry or reveal a second surface.
@@ -492,17 +563,17 @@ export default function Artboard({ project, playing, editing, playbackRevision =
       if (stopped) return;
       const ripple = pointerRipple.current;
       if (!ripple) {
-        gpu.setBreath(0, 0, undefined);
+        gpu.setBreath(0, 0, undefined, meshNetworkEnabled ? createMeshPose() : undefined);
         return;
       }
       const age = (performance.now() - ripple.start) / 1000;
       if (age >= 2.2) {
         pointerRipple.current = null;
-        gpu.setBreath(0, 0, undefined);
+        gpu.setBreath(0, 0, undefined, meshNetworkEnabled ? createMeshPose() : undefined);
         return;
       }
       const decay = 1 - age / 2.2;
-      gpu.setBreath(0, 0, { x: ripple.x, y: ripple.y, age, strength: 1.35 * decay * decay });
+      gpu.setBreath(0, 0, { x: ripple.x, y: ripple.y, age, strength: 1.35 * decay * decay }, meshNetworkEnabled ? createMeshPose() : undefined);
       pausedRippleFrame.current = requestAnimationFrame(tick);
     };
     pausedRippleFrame.current = requestAnimationFrame(tick);
@@ -510,7 +581,7 @@ export default function Artboard({ project, playing, editing, playbackRevision =
       stopped = true;
       cancelAnimationFrame(pausedRippleFrame.current);
     };
-  }, [playing, gpu]);
+  }, [playing, gpu, meshNetworkEnabled, createMeshPose, rippleRevision]);
 
   const gpuGeometryAnimation = changesWithTime && !gpuStaticTransform;
   const poseTime = gpuStaticTransform ? 0 : changesWithTime ? motion.time : 0;
@@ -546,7 +617,8 @@ export default function Artboard({ project, playing, editing, playbackRevision =
   // rasterization. The worker reuses the same paths and clips to the viewport.
   const rasterPlayback = !gpu && playing && hasArtwork && (changesWithTime || (rotating && activeCamera.current.zoom >= 2));
   const animatedPlayback = rasterPlayback || (gpu !== null && playing && (gpuGeometryAnimation || gpuStaticTransform));
-  const gpuPlayback = playing && gpu !== null && hasArtwork;
+  const meshNetworkActive = meshNetworkEnabled && gpu !== null && hasArtwork;
+  const gpuPlayback = (playing || meshNetworkActive) && gpu !== null && hasArtwork;
   const sceneQualityRef = useRef(sceneQuality);
   const resolutionScaleRef = useRef(resolutionScale);
   sceneQualityRef.current = sceneQuality;
@@ -577,8 +649,16 @@ export default function Artboard({ project, playing, editing, playbackRevision =
   // coarser mesh during that motion, then restore the exact paused composition.
   const activeQuality = playing && gpuStaticTransform ? Math.max(sceneQuality, 2) : playing ? sceneQuality : 1;
 
+  // Keep static GPU-network mode live without a continuous animation loop.
+  // Pointer updates and camera changes are the only events that issue views.
+  useEffect(() => {
+    if (!gpu || !meshNetworkEnabled || !showGpu) return;
+    gpu.setMesh(createMeshPose());
+  }, [gpu, meshNetworkEnabled, showGpu, meshInfluence, meshOffsetsState, createMeshPose]);
+
   useLayoutEffect(() => {
     const engine = renderer.current;
+
     if (!engine) return;
     let stopped = false;
     const saved = settled.current?.recipe === recipe ? settled.current : null;
@@ -611,7 +691,7 @@ export default function Artboard({ project, playing, editing, playbackRevision =
         settled.current = { recipe, time, quality: activeQuality, scene: result.scene };
       }
       else {
-        rotationGroup.current?.setAttribute('transform', 'none');
+        rotationGroup.current?.removeAttribute('transform');
         presentedTime.current = time;
       }
       setScene(result.scene);
@@ -922,22 +1002,76 @@ export default function Artboard({ project, playing, editing, playbackRevision =
   }, [moveView]);
   const reset = () => moveView(initialView);
   const [width, height] = size;
+  const localPointer = (event: React.PointerEvent<HTMLDivElement>): Point => {
+    const bounds = host.current?.getBoundingClientRect();
+    const view = pendingView.current;
+    if (!bounds) return { x: 0, y: 0 };
+    const x = event.clientX - bounds.left;
+    const y = event.clientY - bounds.top;
+    return {
+      x: (x - view.x - (1 - view.zoom) * size[0] / 2) / view.zoom,
+      y: (y - view.y - (1 - view.zoom) * size[1] / 2) / view.zoom,
+    };
+  };
+  const stopMeshDrag = (pointerId: number) => {
+    if (meshDrag.current?.id !== pointerId) return;
+    meshDrag.current = null;
+  };
+  const currentMeshNodes = meshNodeOrigins.map((base, index) => ({
+    x: base.x + meshOffsetsState[index].x,
+    y: base.y + meshOffsetsState[index].y,
+  }));
+  const meshEdges = currentMeshNodes.length >= meshNetworkNodeCount
+    ? currentMeshNodes.flatMap((_, index) => {
+      const column = index % 5, row = Math.floor(index / 5);
+      const edges: Array<[number, number]> = [];
+      if (column < 4) edges.push([index, index + 1]);
+      if (row < 4) edges.push([index, index + 5]);
+      return edges;
+    })
+    : [];
   return <div className="artboard-shell">
-    <div ref={host} className="artboard-host" onDoubleClick={e => { if (!(e.target as Element).closest('button')) reset(); }}
+    <div ref={host} className="artboard-host" onDoubleClick={e => { if (!(e.target as Element).closest('button,.mesh-node')) reset(); }}
       onPointerDown={e => {
-        if (!(e.target as Element).closest('button')) {
+        const target = e.target as Element;
+        const meshNode = meshNetworkEnabled && showGpu ? target.closest<SVGCircleElement>('.mesh-node') : null;
+        if (!target.closest('button')) {
           const bounds = e.currentTarget.getBoundingClientRect();
           pointerRipple.current = { x: e.clientX - bounds.left, y: e.clientY - bounds.top, start: performance.now() };
+          setRippleRevision(revision => revision + 1);
         }
-        if (e.pointerType === 'touch' || e.button !== 0 || drag.current || (e.target as Element).closest('button')) return;
+        if (e.button !== 0 || drag.current || target.closest('button')) return;
         e.currentTarget.setPointerCapture(e.pointerId);
+        if (meshNode) {
+          const node = Number(meshNode.dataset.nodeIndex);
+          if (Number.isInteger(node) && node >= 0 && node < meshNetworkNodeCount) {
+            meshDrag.current = { id: e.pointerId, node };
+            return;
+          }
+        }
+        if (e.pointerType === 'touch') return;
         drag.current = { id: e.pointerId, view: pendingView.current, start: { x: e.clientX, y: e.clientY } };
       }}
       onPointerMove={e => {
+        const activeMeshDrag = meshDrag.current;
+        if (activeMeshDrag?.id === e.pointerId) {
+          const point = localPointer(e), base = meshNodeOrigins[activeMeshDrag.node];
+          const offset = {
+            x: Math.max(-180, Math.min(180, point.x - base.x)),
+            y: Math.max(-180, Math.min(180, point.y - base.y)),
+          };
+          meshOffsets.current[activeMeshDrag.node] = offset;
+          const nextOffsets = [...meshOffsets.current];
+          setMeshOffsetsState(nextOffsets);
+          return;
+        }
         const active = drag.current;
         if (active?.id !== e.pointerId) return;
         moveView({ ...active.view, x: active.view.x + e.clientX - active.start.x, y: active.view.y + e.clientY - active.start.y });
-      }} onLostPointerCapture={e => { if (drag.current?.id === e.pointerId) drag.current = null; }}>
+      }}
+      onPointerUp={e => stopMeshDrag(e.pointerId)}
+      onPointerCancel={e => stopMeshDrag(e.pointerId)}
+      onLostPointerCapture={e => { stopMeshDrag(e.pointerId); if (drag.current?.id === e.pointerId) drag.current = null; }}>
       {(rasterPlayback || showFrame) && <canvas ref={canvas} className="artwork-playback" aria-hidden="true" hidden={!showFrame} />}
       <div ref={artwork} className="artwork-surface" style={{ width, height }}>
         <canvas ref={snapshotCanvas} className="artwork-snapshot" aria-hidden="true" />
@@ -949,6 +1083,14 @@ export default function Artboard({ project, playing, editing, playbackRevision =
           </g>
         </svg>
       </div>
+      {meshNetworkEnabled && showGpu && <svg ref={meshNetworkRef} className="mesh-network" width={width} height={height} viewBox={`0 0 ${width} ${height}`} aria-hidden="true">
+        <g className="mesh-network-edges">
+          {meshEdges.map(([start, end]) => <line key={`${start}-${end}`} strokeWidth={1 / meshViewZoom} x1={currentMeshNodes[start].x} y1={currentMeshNodes[start].y} x2={currentMeshNodes[end].x} y2={currentMeshNodes[end].y} />)}
+        </g>
+        <g className="mesh-network-nodes">
+          {currentMeshNodes.map((node, index) => <circle key={index} className="mesh-node" data-node-index={index} strokeWidth={1.5 / meshViewZoom} cx={node.x} cy={node.y} r={7 / meshViewZoom} />)}
+        </g>
+      </svg>}
       {rendering && <div className="render-status" role="status"><span>{progress}</span><button className="button secondary" onClick={() => { cancelPreview.current(); setRendering(false); }}>Cancel render</button></div>}
       {!rendering && (showFrame || showGpu ? frameEmpty : scene?.empty) && <span className="empty-artwork">{containsAutomaton
         ? 'No marks at this generation. Try another generation or lower the cutout threshold.'

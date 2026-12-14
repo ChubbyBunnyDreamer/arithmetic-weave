@@ -1,7 +1,17 @@
 import type { PixiCommand, PixiReply } from '../pixi.worker';
 import type { FrameViewport, MeshScene } from './render';
+import type { MeshNetworkPose } from './pixi-mesh';
 
 type Camera = Omit<FrameViewport, 'density'>;
+
+function cloneMesh(mesh: MeshNetworkPose): MeshNetworkPose {
+  return {
+    origins: new Float32Array(mesh.origins),
+    offsets: new Float32Array(mesh.offsets),
+    count: mesh.count,
+    radius: mesh.radius,
+  };
+}
 
 export class PixiSurface {
   private readonly worker = new Worker(new URL('../pixi.worker.ts', import.meta.url), { type: 'module' });
@@ -14,6 +24,7 @@ export class PixiSurface {
   private breath = 0;
   private phase = 0;
   private ripple?: { x: number; y: number; age: number; strength: number };
+  private mesh?: MeshNetworkPose;
   private onPresented?: () => void;
   private camera?: FrameViewport;
 
@@ -61,15 +72,36 @@ export class PixiSurface {
   }
 
   setBreath(breath: number, phase: number, ripple: { x: number; y: number; age: number; strength: number } | undefined,
-             onPresented?: () => void) {
+             mesh?: MeshNetworkPose, onPresented?: () => void) {
     const sameRipple = (!ripple && !this.ripple)
       || (ripple && this.ripple && ripple.x === this.ripple.x && ripple.y === this.ripple.y
         && ripple.age === this.ripple.age && ripple.strength === this.ripple.strength);
-    if (this.breath === breath && this.phase === phase && sameRipple) return;
+    if (this.breath === breath && this.phase === phase && sameRipple && !mesh) return;
     this.breath = breath;
     this.phase = phase;
     this.ripple = ripple;
+    if (mesh) this.mesh = cloneMesh(mesh);
     this.onPresented = onPresented;
+    this.redraw = true;
+    this.flushView();
+  }
+
+  setMesh(mesh: MeshNetworkPose) {
+    if (this.disposed) return;
+    this.mesh = cloneMesh(mesh);
+    this.redraw = true;
+    this.flushView();
+  }
+
+  updateMesh(mesh: MeshNetworkPose) {
+    if (this.disposed) return;
+    this.mesh = cloneMesh(mesh);
+    this.redraw = true;
+  }
+
+  clearMesh() {
+    if (this.disposed) return;
+    this.mesh = undefined;
     this.redraw = true;
     this.flushView();
   }
@@ -83,7 +115,7 @@ export class PixiSurface {
     this.onPresented = undefined;
     this.redraw = false;
     await this.send({ type: 'draw', scene, width, height, background, rotation: 0, twist: this.breath,
-      camera: this.camera, phase: 0, ripple: undefined, creation, includeBackground },
+      camera: this.camera, phase: 0, ripple: undefined, mesh: this.mesh, creation, includeBackground },
       scene.layers.flatMap(layer => [
         layer.mesh.positions.buffer, layer.mesh.colors.buffer, layer.mesh.orders.buffer, layer.mesh.jointWeights.buffer, layer.mesh.jointDirections.buffer, layer.mesh.indices.buffer,
       ]));
@@ -124,7 +156,7 @@ export class PixiSurface {
     this.redraw = false;
     const presented = this.onPresented;
     this.onPresented = undefined;
-    void this.send({ type: 'view', camera: this.camera, rotation: 0, twist: this.breath, phase: this.phase, ripple: this.ripple })
+    void this.send({ type: 'view', camera: this.camera, rotation: 0, twist: this.breath, phase: this.phase, ripple: this.ripple, mesh: this.mesh })
       .then(() => {
         if (!this.disposed) presented?.();
         this.flushView();
