@@ -12,6 +12,8 @@ export class PixiSurface {
   private creationProgress?: number;
   private creationPending = false;
   private breath = 0;
+  private phase = 0;
+  private ripple?: { x: number; y: number; age: number; strength: number };
   private onPresented?: () => void;
   private camera?: FrameViewport;
 
@@ -35,7 +37,7 @@ export class PixiSurface {
     if (!this.camera) this.setCamera({ width, height, artWidth: width, artHeight: height, scale: 1, x: 0, y: 0 });
     const reply = await this.send({ type: 'export', scene, width, height, background, transparent,
       camera: { ...this.camera, width, height, artWidth: width, artHeight: height, scale: 1, x: 0, y: 0, density: 1 },
-      rotation: 0, twist: 0 }, scene.layers.flatMap(layer => [
+      rotation: 0, twist: 0, phase: 0 }, scene.layers.flatMap(layer => [
         layer.mesh.positions.buffer, layer.mesh.colors.buffer, layer.mesh.orders.buffer, layer.mesh.jointWeights.buffer, layer.mesh.jointDirections.buffer, layer.mesh.indices.buffer,
       ]));
     if (!reply.blob) throw new Error('The GPU PNG export returned no image.');
@@ -58,10 +60,15 @@ export class PixiSurface {
     this.flushView();
   }
 
-  setPose(rotation: number, breath: number, onPresented?: () => void) {
-    void rotation;
-    if (this.breath === breath) return;
+  setBreath(breath: number, phase: number, ripple: { x: number; y: number; age: number; strength: number } | undefined,
+             onPresented?: () => void) {
+    const sameRipple = (!ripple && !this.ripple)
+      || (ripple && this.ripple && ripple.x === this.ripple.x && ripple.y === this.ripple.y
+        && ripple.age === this.ripple.age && ripple.strength === this.ripple.strength);
+    if (this.breath === breath && this.phase === phase && sameRipple) return;
     this.breath = breath;
+    this.phase = phase;
+    this.ripple = ripple;
     this.onPresented = onPresented;
     this.redraw = true;
     this.flushView();
@@ -71,10 +78,12 @@ export class PixiSurface {
               creation = false, includeBackground = true) {
     if (!this.camera) throw new Error('The WebGL viewport is unavailable.');
     this.breath = 0;
+    this.phase = 0;
+    this.ripple = undefined;
     this.onPresented = undefined;
     this.redraw = false;
     await this.send({ type: 'draw', scene, width, height, background, rotation: 0, twist: this.breath,
-      camera: this.camera, creation, includeBackground },
+      camera: this.camera, phase: 0, ripple: undefined, creation, includeBackground },
       scene.layers.flatMap(layer => [
         layer.mesh.positions.buffer, layer.mesh.colors.buffer, layer.mesh.orders.buffer, layer.mesh.jointWeights.buffer, layer.mesh.jointDirections.buffer, layer.mesh.indices.buffer,
       ]));
@@ -115,7 +124,7 @@ export class PixiSurface {
     this.redraw = false;
     const presented = this.onPresented;
     this.onPresented = undefined;
-    void this.send({ type: 'view', camera: this.camera, rotation: 0, twist: this.breath })
+    void this.send({ type: 'view', camera: this.camera, rotation: 0, twist: this.breath, phase: this.phase, ripple: this.ripple })
       .then(() => {
         if (!this.disposed) presented?.();
         this.flushView();

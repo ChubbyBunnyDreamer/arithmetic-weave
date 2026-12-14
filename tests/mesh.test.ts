@@ -148,12 +148,16 @@ describe('GPU mesh batching', () => {
     expect(meshFragment).not.toContain('uPoseBreath');
     expect(meshVertex).toContain('in float aJoint;');
     expect(meshVertex).toContain('in vec2 aJointDirection;');
-    expect(meshVertex).toContain('aJointDirection * uPoseBreath * aJoint');
+    expect(meshVertex).toContain('float travelingWave = sin(uPosePhase');
+    expect(meshVertex).toContain('distance(worldPosition, uRippleOrigin)');
+    expect(meshVertex).toContain('aJointDirection * displacement * aJoint');
     expect(meshVertex).not.toContain('aPosition * (1.0 + uPoseBreath)');
     expect(meshVertex).not.toContain('uPoseRotation');
     expect(meshVertex).not.toContain('uPoseTwist');
     expect(meshVertex).not.toMatch(/position\.x\s*\+[^;]*position\.y/);
     expect(meshVertex).not.toMatch(/position\.y\s*-[^;]*position\.x/);
+    expect(meshWgsl).toContain('travelingWave');
+    expect(meshWgsl).toContain('uRippleOrigin');
     expect(meshWgsl).toContain('aJointDirection');
     expect(meshWgsl).toContain('uPoseBreath');
     expect(meshWgsl).not.toContain('uPoseRotation');

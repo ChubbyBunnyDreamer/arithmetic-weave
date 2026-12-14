@@ -12,6 +12,7 @@ import { IconButton } from './Controls';
 type Point = { x: number; y: number };
 type View = Point & { zoom: number };
 type Camera = Omit<FrameViewport, 'density'>;
+type PointerRipple = { x: number; y: number; start: number };
 const initialView: View = { zoom: 1, x: 0, y: 0 };
 const zoomSettleDelay = 650;
 const playbackInterval = 1000 / 60;
@@ -75,6 +76,8 @@ export default function Artboard({ project, playing, editing, playbackRevision =
   const rotationGroup = useRef<SVGGElement>(null);
   const cancelPreview = useRef(() => {});
   const drag = useRef<{ id: number; view: View; start: Point } | null>(null);
+  const pointerRipple = useRef<PointerRipple | null>(null);
+  const pausedRippleFrame = useRef(0);
   const callbacks = useRef({ onError, onFrame, onAutomatonFrame, onNotices });
   callbacks.current = { onError, onFrame, onAutomatonFrame, onNotices };
 
@@ -408,14 +411,25 @@ export default function Artboard({ project, playing, editing, playbackRevision =
     const position = (present = false) => {
       const time = playing ? clock.current : project.motion.time;
       const rotation = 0;
-      const breath = playing && motion.twist ? Math.sin(time * motion.speed * 0.05) * motion.amplitude : 0;
+      const amplitude = playing && motion.twist ? motion.amplitude : 0;
+      const phase = playing ? time * Math.sqrt(motion.speed) * 0.8 : 0;
+      const ripple = pointerRipple.current;
+      let rippleData: { x: number; y: number; age: number; strength: number } | undefined;
+      if (ripple) {
+        const age = (performance.now() - ripple.start) / 1000;
+        if (age >= 2.2) pointerRipple.current = null;
+        else {
+          const decay = 1 - age / 2.2;
+          rippleData = { x: ripple.x, y: ripple.y, age, strength: 1.35 * decay * decay };
+        }
+      }
       if (gpuPlayback) {
-        gpu.setPose(rotation, breath, present ? () => { if (active) presentedTime.current = time; } : undefined);
+        gpu.setBreath(amplitude, phase, rippleData, present ? () => { if (active) presentedTime.current = time; } : undefined);
       }
       if (!gpuPlayback || !showGpu) {
-        const cx = artWidth / 2, cy = artHeight / 2;
-        rotationGroup.current?.setAttribute('transform',
-          `rotate(${rotation} ${cx} ${cy}) translate(${cx} ${cy}) skewX(${breath}) skewY(${-breath}) translate(${-cx} ${-cy})`);
+        // The CPU fallback already animates geometry through its recipe. Do not
+        // add a second DOM shear here.
+        rotationGroup.current?.setAttribute('transform', 'none');
         if (present) presentedTime.current = time;
       }
     };
@@ -468,6 +482,35 @@ export default function Artboard({ project, playing, editing, playbackRevision =
     frame = requestAnimationFrame(tick);
     return () => { active = false; cancelAnimationFrame(frame); document.removeEventListener('visibilitychange', resume); };
   }, [playing, playbackRevision, speed, clock, presentedTime, artWidth, artHeight, project.motion.time, changesWithTime, discretePlayback, readDiscreteClock, gpu, gpuStaticTransform, gpuRevealMotion, motion.twist, motion.speed, motion.amplitude, observeFrameTime]);
+
+  // Clicks remain interactive while paused: the shader owns the ripple, so this
+  // does not rebuild geometry or reveal a second surface.
+  useEffect(() => {
+    if (playing || !gpu || !pointerRipple.current) return;
+    let stopped = false;
+    const tick = () => {
+      if (stopped) return;
+      const ripple = pointerRipple.current;
+      if (!ripple) {
+        gpu.setBreath(0, 0, undefined);
+        return;
+      }
+      const age = (performance.now() - ripple.start) / 1000;
+      if (age >= 2.2) {
+        pointerRipple.current = null;
+        gpu.setBreath(0, 0, undefined);
+        return;
+      }
+      const decay = 1 - age / 2.2;
+      gpu.setBreath(0, 0, { x: ripple.x, y: ripple.y, age, strength: 1.35 * decay * decay });
+      pausedRippleFrame.current = requestAnimationFrame(tick);
+    };
+    pausedRippleFrame.current = requestAnimationFrame(tick);
+    return () => {
+      stopped = true;
+      cancelAnimationFrame(pausedRippleFrame.current);
+    };
+  }, [playing, gpu]);
 
   const gpuGeometryAnimation = changesWithTime && !gpuStaticTransform;
   const poseTime = gpuStaticTransform ? 0 : changesWithTime ? motion.time : 0;
@@ -882,6 +925,10 @@ export default function Artboard({ project, playing, editing, playbackRevision =
   return <div className="artboard-shell">
     <div ref={host} className="artboard-host" onDoubleClick={e => { if (!(e.target as Element).closest('button')) reset(); }}
       onPointerDown={e => {
+        if (!(e.target as Element).closest('button')) {
+          const bounds = e.currentTarget.getBoundingClientRect();
+          pointerRipple.current = { x: e.clientX - bounds.left, y: e.clientY - bounds.top, start: performance.now() };
+        }
         if (e.pointerType === 'touch' || e.button !== 0 || drag.current || (e.target as Element).closest('button')) return;
         e.currentTarget.setPointerCapture(e.pointerId);
         drag.current = { id: e.pointerId, view: pendingView.current, start: { x: e.clientX, y: e.clientY } };

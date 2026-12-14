@@ -53,7 +53,8 @@ export class PixiArtwork {
     return new PixiArtwork(app, canvas);
   }
 
-  setView(camera: FrameViewport, rotation: number, twist = 0, render = true) {
+  setView(camera: FrameViewport, rotation: number, twist = 0, phase = 0,
+           ripple?: { x: number; y: number; age: number; strength: number }, render = true) {
     this.camera = camera;
     const renderer = this.app.renderer;
     if (renderer.screen.width !== camera.width || renderer.screen.height !== camera.height || renderer.resolution !== camera.density) {
@@ -61,7 +62,7 @@ export class PixiArtwork {
     }
     this.artwork.position.set(camera.x, camera.y);
     this.artwork.scale.set(camera.scale);
-    this.shader.setPose(rotation, twist);
+    this.shader.setBreath(twist, phase, ripple);
     if (render && this.hasScene) this.app.render();
   }
 

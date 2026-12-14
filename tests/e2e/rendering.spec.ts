@@ -721,6 +721,10 @@ test('ignores legacy rotation during build-then-breathe playback', async ({ page
       if (message?.type === 'view') {
         document.documentElement.dataset.lastViewRotation = String(message.rotation);
         document.documentElement.dataset.lastViewBreath = String(message.twist);
+        document.documentElement.dataset.lastViewPhase = String(message.phase);
+        document.documentElement.dataset.lastRippleStrength = String(message.ripple?.strength ?? 0);
+        document.documentElement.dataset.lastRippleAge = String(message.ripple?.age ?? 0);
+        document.documentElement.dataset.lastRippleX = String(message.ripple?.x ?? -1);
       }
       if (message?.type === 'draw') {
         document.documentElement.dataset.lastDrawRotation = String(message.rotation);
@@ -756,6 +760,42 @@ test('ignores legacy rotation during build-then-breathe playback', async ({ page
   await expect(canvas).toHaveCSS('transform', 'none');
   const density = await canvas.evaluate((surface: HTMLCanvasElement) => surface.width / surface.clientWidth);
   expect(density).toBeGreaterThanOrEqual(2);
+
+  // Breathing must be a continuous traveling wave, not a sudden global bright
+  // state. Sample two phases while the artwork is at its default 100% zoom.
+  const phaseBefore = Number(await page.locator('html').getAttribute('data-last-view-phase'));
+  const waveBefore = await canvas.screenshot();
+  await page.waitForTimeout(300);
+  const phaseAfter = Number(await page.locator('html').getAttribute('data-last-view-phase'));
+  const waveAfter = await canvas.screenshot();
+  expect(phaseAfter).toBeGreaterThan(phaseBefore);
+  expect(waveAfter.equals(waveBefore)).toBe(false);
+  for (const stats of [await canvasPixelStats(page, canvas), await canvasPixelStats(page, canvas)]) {
+    expect(stats.distinctColors).toBeGreaterThan(10);
+    expect(stats.variance).toBeGreaterThan(1);
+  }
+
+  // A click creates a local shader ripple in the same joint deformation path.
+  const canvasBox = (await canvas.boundingBox())!;
+  const clickX = canvasBox.x + canvasBox.width / 2;
+  const clickY = canvasBox.y + canvasBox.height / 2;
+  await page.mouse.click(clickX, clickY);
+  await expect.poll(async () => Number(await page.locator('html').getAttribute('data-last-ripple-strength')))
+    .toBeGreaterThan(0);
+  const rippleX = Number(await page.locator('html').getAttribute('data-last-ripple-x'));
+  expect(rippleX).toBeGreaterThanOrEqual(canvasBox.x - 1);
+  expect(rippleX).toBeLessThanOrEqual(canvasBox.x + canvasBox.width + 1);
+  const clicked = await canvas.screenshot();
+  expect(clicked.equals(waveAfter)).toBe(false);
+
+  // Paused artwork remains click-responsive without rebuilding geometry.
+  await pauseAnimation(page);
+  await expect(canvas).toBeVisible();
+  await page.mouse.click(clickX, clickY);
+  await expect.poll(async () => Number(await page.locator('html').getAttribute('data-last-ripple-strength')))
+    .toBeGreaterThan(0);
+  await page.waitForTimeout(250);
+  expect(Number(await page.locator('html').getAttribute('data-last-ripple-age'))).toBeGreaterThan(0);
 });
 
 test('motion replay uses a smooth GPU creation reveal without dropping detail', async ({ page, isMobile }) => {

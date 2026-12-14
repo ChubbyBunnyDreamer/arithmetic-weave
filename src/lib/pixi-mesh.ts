@@ -17,11 +17,27 @@ uniform vec4 uWorldColorAlpha;
 uniform mat3 uTransformMatrix;
 uniform vec4 uColor;
 uniform float uPoseBreath;
+uniform float uPosePhase;
+uniform float uRippleStrength;
+uniform float uRippleAge;
+uniform vec2 uRippleOrigin;
 
 void main() {
-  // Joint-local breathing: only bendy spans move, and only along their own
-  // normals. Straight spans and the composition centre remain stationary.
-  vec2 position = aPosition + aJointDirection * uPoseBreath * aJoint;
+  // Compute the undeformed world position first. A diagonal traveling wave in
+  // this space moves through the artwork instead of pulsing every joint at
+  // once. Click ripples are centered in the same space.
+  vec2 worldPosition = (uWorldTransformMatrix * uTransformMatrix * vec3(aPosition, 1.0)).xy;
+  float travelingWave = sin(uPosePhase - dot(worldPosition, vec2(0.006, 0.0024)));
+  float rippleDistance = distance(worldPosition, uRippleOrigin);
+  float clickWave = sin(rippleDistance * 0.035 - uRippleAge * 8.0);
+  float clickEnvelope = exp(-uRippleAge * 1.15) * exp(-rippleDistance * 0.0011);
+  float displacement = clamp(
+    uPoseBreath * 0.010 * travelingWave
+      + uRippleStrength * 0.014 * clickWave * clickEnvelope,
+    -0.040, 0.040);
+  // Only bendy spans move, and only along their local normals. Straight spans
+  // and the composition centre remain stationary.
+  vec2 position = aPosition + aJointDirection * displacement * aJoint;
   mat3 modelViewProjectionMatrix = uProjectionMatrix * uWorldTransformMatrix * uTransformMatrix;
   gl_Position = vec4((modelViewProjectionMatrix * vec3(position, 1.0)).xy, 0.0, 1.0);
   vColor = vec4(aColor.rgb * aColor.a, aColor.a) * uColor * uWorldColorAlpha;
@@ -63,8 +79,11 @@ struct LocalUniforms {
 struct CreationUniforms {
   uCreationProgress: f32,
   uPoseBreath: f32,
-  uPadding0: f32,
-  uPadding1: f32,
+  uPosePhase: f32,
+  uRippleStrength: f32,
+  uRippleAge: f32,
+  uRippleOrigin: vec2<f32>,
+  uPadding: f32,
 };
 
 @group(0) @binding(0) var<uniform> globalUniforms: GlobalUniforms;
@@ -87,9 +106,21 @@ struct VertexOutput {
 
 @vertex
 fn mainVertex(input: VertexInput) -> VertexOutput {
+  let worldPosition = (globalUniforms.uWorldTransformMatrix
+    * localUniforms.uTransformMatrix * vec3<f32>(input.aPosition, 1.0)).xy;
+  let travelingWave = sin(creationUniforms.uPosePhase
+    - dot(worldPosition, vec2<f32>(0.006, 0.0024)));
+  let rippleDistance = distance(worldPosition, creationUniforms.uRippleOrigin);
+  let clickWave = sin(rippleDistance * 0.035 - creationUniforms.uRippleAge * 8.0);
+  let clickEnvelope = exp(-creationUniforms.uRippleAge * 1.15)
+    * exp(-rippleDistance * 0.0011);
+  let displacement = clamp(
+    creationUniforms.uPoseBreath * 0.010 * travelingWave
+      + creationUniforms.uRippleStrength * 0.014 * clickWave * clickEnvelope,
+    -0.040, 0.040);
   // Joint-local breathing only: no rotation and no cross-axis shear.
   let position = input.aPosition
-    + input.aJointDirection * creationUniforms.uPoseBreath * input.aJoint;
+    + input.aJointDirection * displacement * input.aJoint;
   let transformed = globalUniforms.uProjectionMatrix
     * globalUniforms.uWorldTransformMatrix
     * localUniforms.uTransformMatrix
@@ -119,8 +150,11 @@ export class ArtworkShader extends Shader {
     const creation = new UniformGroup({
       uCreationProgress: { value: 1, type: 'f32' },
       uPoseBreath: { value: 0, type: 'f32' },
-      uPadding0: { value: 0, type: 'f32' },
-      uPadding1: { value: 0, type: 'f32' },
+      uPosePhase: { value: 0, type: 'f32' },
+      uRippleStrength: { value: 0, type: 'f32' },
+      uRippleAge: { value: 0, type: 'f32' },
+      uRippleOrigin: { value: [0, 0], type: 'vec2<f32>' },
+      uPadding: { value: 0, type: 'f32' },
     });
     super({
       glProgram: GlProgram.from({ vertex: meshVertex, fragment: meshFragment, name: 'arithmetic-weave-mesh' }),
@@ -139,17 +173,29 @@ export class ArtworkShader extends Shader {
     this.creation.update();
   }
 
-  setPose(_rotation: number, breath: number) {
-    const uniforms = this.creation.uniforms as { uPoseBreath: number; update: () => void };
-    // The UI amplitude is a deformation amount, not radians. Map it to a small
-    // joint-local displacement so the maximum setting breathes, not explodes.
-    uniforms.uPoseBreath = Math.max(-0.025, Math.min(0.025, breath * 0.012));
+  setBreath(breath: number, phase: number, ripple?: { x: number; y: number; age: number; strength: number }) {
+    const uniforms = this.creation.uniforms as {
+      uPoseBreath: number;
+      uPosePhase: number;
+      uRippleStrength: number;
+      uRippleAge: number;
+      uRippleOrigin: number[];
+      update: () => void;
+    };
+    // The UI amplitude remains a bounded deformation amount. The traveling-wave
+    // and ripple terms are computed in the shader without rebuilding meshes.
+    uniforms.uPoseBreath = Math.max(0, Math.min(2, breath));
+    uniforms.uPosePhase = phase;
+    uniforms.uRippleStrength = ripple?.strength ?? 0;
+    uniforms.uRippleAge = ripple?.age ?? 0;
+    uniforms.uRippleOrigin[0] = ripple?.x ?? 0;
+    uniforms.uRippleOrigin[1] = ripple?.y ?? 0;
     this.creation.update();
   }
 
   getPose() {
-    const uniforms = this.creation.uniforms as { uPoseBreath: number };
-    return { rotation: 0, twist: uniforms.uPoseBreath / 0.012 };
+    const uniforms = this.creation.uniforms as { uPoseBreath: number; uPosePhase: number };
+    return { rotation: 0, twist: uniforms.uPoseBreath, phase: uniforms.uPosePhase };
   }
 }
 
