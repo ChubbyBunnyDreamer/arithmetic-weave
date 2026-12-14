@@ -1,7 +1,7 @@
 import { Buffer, BufferUsage, Geometry, GlProgram, GpuProgram, Mesh, Shader, UniformGroup } from 'pixi.js';
 import { rectangleMeshData, type MeshData } from './mesh-geometry';
 
-const meshVertex = `
+export const meshVertex = `
 in vec2 aPosition;
 in vec4 aColor;
 in float aOrder;
@@ -14,14 +14,12 @@ uniform mat3 uWorldTransformMatrix;
 uniform vec4 uWorldColorAlpha;
 uniform mat3 uTransformMatrix;
 uniform vec4 uColor;
-uniform float uPoseRotation;
-uniform float uPoseTwist;
+uniform float uPoseBreath;
 
 void main() {
-  vec2 position = aPosition;
-  float cosine = cos(uPoseRotation), sine = sin(uPoseRotation);
-  position = vec2(cosine * position.x - sine * position.y, sine * position.x + cosine * position.y);
-  position = vec2(position.x + uPoseTwist * position.y, position.y - uPoseTwist * position.x);
+  // Breathing is a uniform radial scale around the artwork centre. It must
+  // never shear or rotate the composition around an axis.
+  vec2 position = aPosition * (1.0 + uPoseBreath);
   mat3 modelViewProjectionMatrix = uProjectionMatrix * uWorldTransformMatrix * uTransformMatrix;
   gl_Position = vec4((modelViewProjectionMatrix * vec3(position, 1.0)).xy, 0.0, 1.0);
   vColor = vec4(aColor.rgb * aColor.a, aColor.a) * uColor * uWorldColorAlpha;
@@ -62,9 +60,9 @@ struct LocalUniforms {
 
 struct CreationUniforms {
   uCreationProgress: f32,
-  uPoseRotation: f32,
-  uPoseTwist: f32,
-  uPadding: f32,
+  uPoseBreath: f32,
+  uPadding0: f32,
+  uPadding1: f32,
 };
 
 @group(0) @binding(0) var<uniform> globalUniforms: GlobalUniforms;
@@ -85,16 +83,8 @@ struct VertexOutput {
 
 @vertex
 fn mainVertex(input: VertexInput) -> VertexOutput {
-  let cosine = cos(creationUniforms.uPoseRotation);
-  let sine = sin(creationUniforms.uPoseRotation);
-  var position = vec2<f32>(
-    cosine * input.aPosition.x - sine * input.aPosition.y,
-    sine * input.aPosition.x + cosine * input.aPosition.y
-  );
-  position = vec2<f32>(
-    position.x + creationUniforms.uPoseTwist * position.y,
-    position.y - creationUniforms.uPoseTwist * position.x
-  );
+  // Uniform radial breathing only: no rotation and no cross-axis shear.
+  let position = input.aPosition * (1.0 + creationUniforms.uPoseBreath);
   let transformed = globalUniforms.uProjectionMatrix
     * globalUniforms.uWorldTransformMatrix
     * localUniforms.uTransformMatrix
@@ -123,9 +113,9 @@ export class ArtworkShader extends Shader {
   constructor() {
     const creation = new UniformGroup({
       uCreationProgress: { value: 1, type: 'f32' },
-      uPoseRotation: { value: 0, type: 'f32' },
-      uPoseTwist: { value: 0, type: 'f32' },
-      uPadding: { value: 0, type: 'f32' },
+      uPoseBreath: { value: 0, type: 'f32' },
+      uPadding0: { value: 0, type: 'f32' },
+      uPadding1: { value: 0, type: 'f32' },
     });
     super({
       glProgram: GlProgram.from({ vertex: meshVertex, fragment: meshFragment, name: 'arithmetic-weave-mesh' }),
@@ -144,16 +134,17 @@ export class ArtworkShader extends Shader {
     this.creation.update();
   }
 
-  setPose(rotation: number, twist: number) {
-    const uniforms = this.creation.uniforms as { uPoseRotation: number; uPoseTwist: number; update: () => void };
-    uniforms.uPoseRotation = rotation;
-    uniforms.uPoseTwist = twist;
+  setPose(_rotation: number, breath: number) {
+    const uniforms = this.creation.uniforms as { uPoseBreath: number; update: () => void };
+    // The UI amplitude is a deformation amount, not radians. Map it to a
+    // bounded radial scale delta so the maximum setting breathes, not explodes.
+    uniforms.uPoseBreath = Math.max(-0.24, Math.min(0.24, breath * 0.12));
     this.creation.update();
   }
 
   getPose() {
-    const uniforms = this.creation.uniforms as { uPoseRotation: number; uPoseTwist: number };
-    return { rotation: uniforms.uPoseRotation, twist: uniforms.uPoseTwist };
+    const uniforms = this.creation.uniforms as { uPoseBreath: number };
+    return { rotation: 0, twist: uniforms.uPoseBreath / 0.12 };
   }
 }
 

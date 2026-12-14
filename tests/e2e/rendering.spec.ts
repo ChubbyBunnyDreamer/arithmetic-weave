@@ -277,8 +277,9 @@ test('renders, animates, and zooms one native PixiJS surface', async ({ page }) 
   expect(await root.getAttribute('data-bitmap-requests')).toBeNull();
   await expect(root).toHaveAttribute('data-last-background-included', 'true');
   await expect.poll(() => canvas.evaluate((surface: HTMLCanvasElement) => {
-    return surface.width === Math.round(surface.clientWidth * devicePixelRatio)
-      && surface.height === Math.round(surface.clientHeight * devicePixelRatio);
+    // MSAA is combined with at least 2x supersampling on one-DPR displays.
+    return surface.width >= Math.round(surface.clientWidth * 2)
+      && surface.height >= Math.round(surface.clientHeight * 2);
   })).toBe(true);
 });
 
@@ -717,8 +718,14 @@ test('ignores legacy rotation during build-then-breathe playback', async ({ page
     };
     const post = Worker.prototype.postMessage;
     Worker.prototype.postMessage = function (message, ...args: any[]) {
-      if (message?.type === 'view') document.documentElement.dataset.lastViewRotation = String(message.rotation);
-      if (message?.type === 'draw') document.documentElement.dataset.lastDrawRotation = String(message.rotation);
+      if (message?.type === 'view') {
+        document.documentElement.dataset.lastViewRotation = String(message.rotation);
+        document.documentElement.dataset.lastViewBreath = String(message.twist);
+      }
+      if (message?.type === 'draw') {
+        document.documentElement.dataset.lastDrawRotation = String(message.rotation);
+        document.documentElement.dataset.lastDrawBreath = String(message.twist);
+      }
       return Reflect.apply(post, this, [message, ...args]);
     };
   });
@@ -734,9 +741,12 @@ test('ignores legacy rotation during build-then-breathe playback', async ({ page
   const canvas = page.locator('.artwork-gpu');
   await canvas.waitFor({ state: 'visible' });
   await expect(page.locator('html')).toHaveAttribute('data-last-draw-rotation', '0');
-  await page.waitForTimeout(500);
+  await page.waitForTimeout(3000);
   await expect(page.locator('html')).toHaveAttribute('data-last-view-rotation', '0');
+  await expect(Number(await page.locator('html').getAttribute('data-last-view-breath'))).toBeGreaterThan(0);
   await expect(canvas).toHaveCSS('transform', 'none');
+  const density = await canvas.evaluate((surface: HTMLCanvasElement) => surface.width / surface.clientWidth);
+  expect(density).toBeGreaterThanOrEqual(2);
 });
 
 test('motion replay uses a smooth GPU creation reveal without dropping detail', async ({ page, isMobile }) => {

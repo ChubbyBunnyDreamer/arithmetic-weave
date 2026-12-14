@@ -11,8 +11,7 @@ export class PixiSurface {
   private redraw = false;
   private creationProgress?: number;
   private creationPending = false;
-  private rotation = 0;
-  private twist = 0;
+  private breath = 0;
   private onPresented?: () => void;
   private camera?: FrameViewport;
 
@@ -49,29 +48,33 @@ export class PixiSurface {
   }
 
   setCamera(camera: Camera, resolutionScale = 1) {
-    this.camera = { ...camera, density: (devicePixelRatio || 1) * Math.max(0.5, Math.min(1, resolutionScale)) };
+    const displayDensity = devicePixelRatio || 1;
+    // Render at least two samples per CSS pixel when the display provides only
+    // one. Browser MSAA plus this supersampling removes staircase edges.
+    const adaptiveDensity = displayDensity * Math.max(0.5, Math.min(1, resolutionScale));
+    const supersampledDensity = Math.max(2, adaptiveDensity);
+    this.camera = { ...camera, density: supersampledDensity };
     this.redraw = true;
     this.flushView();
   }
 
-  setPose(rotation: number, twist: number, onPresented?: () => void) {
-    if (this.rotation === rotation && this.twist === twist) return;
-    this.rotation = rotation;
-    this.twist = twist;
+  setPose(rotation: number, breath: number, onPresented?: () => void) {
+    void rotation;
+    if (this.breath === breath) return;
+    this.breath = breath;
     this.onPresented = onPresented;
     this.redraw = true;
     this.flushView();
   }
 
-  async draw(scene: MeshScene, width: number, height: number, background: string, rotation: number,
+  async draw(scene: MeshScene, width: number, height: number, background: string, _rotation: number,
               creation = false, includeBackground = true) {
     if (!this.camera) throw new Error('The WebGL viewport is unavailable.');
-    this.rotation = rotation;
-    this.twist = 0;
+    this.breath = 0;
     this.onPresented = undefined;
     this.redraw = false;
-    await this.send({ type: 'draw', scene, width, height, background, rotation, twist: this.twist, camera: this.camera,
-      creation, includeBackground },
+    await this.send({ type: 'draw', scene, width, height, background, rotation: 0, twist: this.breath,
+      camera: this.camera, creation, includeBackground },
       scene.layers.flatMap(layer => [
         layer.mesh.positions.buffer, layer.mesh.colors.buffer, layer.mesh.orders.buffer, layer.mesh.indices.buffer,
       ]));
@@ -112,7 +115,7 @@ export class PixiSurface {
     this.redraw = false;
     const presented = this.onPresented;
     this.onPresented = undefined;
-    void this.send({ type: 'view', camera: this.camera, rotation: this.rotation, twist: this.twist })
+    void this.send({ type: 'view', camera: this.camera, rotation: 0, twist: this.breath })
       .then(() => {
         if (!this.disposed) presented?.();
         this.flushView();

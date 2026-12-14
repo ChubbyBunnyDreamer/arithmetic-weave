@@ -3,7 +3,7 @@ import { buildMeshScene } from '../src/lib/render';
 import { immediate } from '../src/lib/pipeline';
 import { MeshPath, MeshWriter, rectangleMeshData, type MeshData } from '../src/lib/mesh-geometry';
 import { GpuProgram } from 'pixi.js';
-import { meshFragment, meshWgsl } from '../src/lib/pixi-mesh';
+import { meshFragment, meshVertex, meshWgsl } from '../src/lib/pixi-mesh';
 import { freshPreset, PRESETS } from '../src/lib/presets';
 
 function validateMesh(mesh: MeshData, label: string) {
@@ -141,10 +141,18 @@ describe('GPU mesh batching', () => {
     expect(program.layout[2]?.creationUniforms).toBe(0);
   });
 
-  it('keeps pose uniforms out of the WebGL fragment stage for Firefox', () => {
+  it('breathes with uniform radial scaling and no cross-axis shear', () => {
     expect(meshFragment).toContain('uniform float uCreationProgress;');
-    expect(meshFragment).not.toContain('uPoseRotation');
-    expect(meshFragment).not.toContain('uPoseTwist');
+    expect(meshFragment).not.toContain('uPoseBreath');
+    expect(meshVertex).toContain('uniform float uPoseBreath;');
+    expect(meshVertex).toContain('aPosition * (1.0 + uPoseBreath)');
+    expect(meshVertex).not.toContain('uPoseRotation');
+    expect(meshVertex).not.toContain('uPoseTwist');
+    expect(meshVertex).not.toMatch(/position\.x\s*\+[^;]*position\.y/);
+    expect(meshVertex).not.toMatch(/position\.y\s*-[^;]*position\.x/);
+    expect(meshWgsl).toContain('uPoseBreath');
+    expect(meshWgsl).not.toContain('uPoseRotation');
+    expect(meshWgsl).not.toContain('uPoseTwist');
   });
 
   it('creates a reusable opaque background quad', () => {
