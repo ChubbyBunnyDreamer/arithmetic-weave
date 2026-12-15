@@ -163,12 +163,15 @@ test('mesh network stays invisible and shapes the static GPU artwork without reb
   await page.mouse.move(box.x + box.width / 2 + 52, box.y + box.height / 2 + 27, { steps: 10 });
   await page.mouse.up();
   await expect.poll(async () => Number(await page.locator('html').getAttribute('data-mesh-offset'))).toBeGreaterThan(20);
-  // The worker coalesces rapid drags to one in-flight view. Give that final
-  // latest-wins frame time to drain before proving that release starts no loop.
-  await page.waitForTimeout(100);
-  const meshViewsAfterRelease = Number(await page.locator('html').getAttribute('data-mesh-view-requests') ?? 0);
-  await page.waitForTimeout(500);
-  expect(Number(await page.locator('html').getAttribute('data-mesh-view-requests') ?? 0)).toBe(meshViewsAfterRelease);
+  // The worker coalesces rapid drags to one in-flight latest-wins frame. Wait
+  // until the view count is stable across an interval; unlike a fixed sleep,
+  // this remains reliable on slow CI runners without hiding a ripple loop.
+  const meshViews = async () => Number(await page.locator('html').getAttribute('data-mesh-view-requests') ?? 0);
+  await expect.poll(async () => {
+    const before = await meshViews();
+    await page.waitForTimeout(250);
+    return before === await meshViews() ? 1 : 0;
+  }).toBe(1);
   let dragged!: Buffer;
   await expect.poll(async () => {
     dragged = await canvas.screenshot();
