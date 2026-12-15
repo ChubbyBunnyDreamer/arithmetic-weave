@@ -49,14 +49,14 @@ test('saves and imports projects, and rejects invalid files without replacing th
   await expect(page.getByLabel('Project name')).toHaveValue('Copper jacquard');
 });
 
-test('plays, pauses, restarts, and exports a transparent PNG at the requested size', async ({ page }) => {
-  await openControls(page); await page.getByRole('button', { name: 'Motion', exact: true }).click();
-  await page.locator('.motion-buttons').getByRole('button', { name: 'Play animation', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Pause', exact: true })).toBeVisible();
-  await expect(page.locator('.motion-time output')).not.toHaveText('00:00.0');
-  await page.getByRole('button', { name: 'Pause', exact: true }).click();
-  await page.getByRole('button', { name: 'Restart animation', exact: true }).click();
-  await expect(page.locator('.motion-time output')).toHaveText('00:00.0');
+test('uses the invisible mesh and exports a transparent PNG at the requested size', async ({ page }) => {
+  await openControls(page);
+  await page.getByRole('button', { name: 'Interaction', exact: true }).click();
+  await page.getByLabel('Mesh network').check();
+  await expect(page.locator('.artwork-gpu')).toBeVisible();
+  await expect(page.locator('.mesh-node')).toHaveCount(0);
+  await expect(page.locator('.mesh-network')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /Play animation|Pause|Restart animation/ })).toHaveCount(0);
   await closeControls(page);
   await page.getByRole('button', { name: /Export/ }).click();
   await page.getByLabel('Export format').selectOption('export');
@@ -80,29 +80,20 @@ test('plays, pauses, restarts, and exports a transparent PNG at the requested si
   expect(alpha).toBe(0);
 });
 
-test('provides a preset gallery and a chapter-based tutorial without horizontal overflow', async ({ page }) => {
+test('provides a preset gallery and restarts the guided spotlight tutorial', async ({ page, isMobile }) => {
   await page.getByRole('button', { name: /Explore presets/ }).click();
   await expect(page.getByRole('dialog')).toBeVisible();
   await page.getByRole('dialog').getByRole('button', { name: /Tidal memory/ }).click();
   await expect(page.getByLabel('Project name')).toHaveValue('Tidal memory');
   await page.getByRole('button', { name: 'Tutorial', exact: true }).click();
-  const tutorial = page.getByRole('dialog', { name: 'Studio tutorial' });
-  const chapters = tutorial.getByRole('navigation', { name: 'Tutorial chapters' });
-  await expect(tutorial.getByRole('heading', { name: 'Quick start', exact: true })).toBeVisible();
-  await tutorial.getByRole('button', { name: /Next up.*Compose/ }).click();
-  await expect(tutorial.getByRole('heading', { name: 'Compose', exact: true })).toBeFocused();
-  await expect(chapters.getByRole('button', { name: 'Compose', exact: true })).toHaveAttribute('aria-current', 'step');
-  await chapters.getByRole('button', { name: 'Prime lattices', exact: true }).click();
-  await expect(tutorial).toContainText('Pascal Mosaic');
-  await expect(tutorial).toContainText('generation 63');
-  await chapters.getByRole('button', { name: 'Save and export', exact: true }).click();
-  await expect(tutorial).toContainText('.weave.json');
-  await chapters.getByRole('button', { name: 'Techniques', exact: true }).click();
-  await expect(tutorial).toContainText('Factorials meet prime numbers.');
-  await expect(tutorial).toContainText('marching squares');
-  await expect(tutorial.getByRole('link', { name: 'Read the mathematical and rendering details' })).toHaveAttribute('href', /docs\/MATHEMATICS\.md$/);
-  expect(await tutorial.evaluate(dialog => dialog.scrollWidth <= dialog.clientWidth)).toBe(true);
-  await tutorial.getByRole('button', { name: 'Close dialog', exact: true }).click();
+  const tutorial = page.locator('.guided-tutorial');
+  await expect(tutorial.getByText(`Step 1 of ${isMobile ? 15 : 13}`)).toBeVisible();
+  await expect(tutorial.locator('.guided-tutorial-spotlight')).toHaveCount(1);
+  await expect(page.getByRole('dialog', { name: 'Studio tutorial' })).toHaveCount(0);
+  await tutorial.getByRole('button', { name: 'Skip step', exact: true }).click();
+  await expect(tutorial.getByText(`Step 2 of ${isMobile ? 15 : 13}`)).toBeVisible();
+  await tutorial.getByRole('button', { name: 'Skip tutorial', exact: true }).click();
+  await expect(tutorial).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 

@@ -20,11 +20,6 @@ async function controls(page: Page, open = true) {
   if (await button.isVisible()) await button.click();
 }
 async function bytes(download: Download) { const stream = await download.createReadStream(), chunks: Buffer[] = []; for await (const c of stream!) chunks.push(Buffer.from(c)); return Buffer.concat(chunks); }
-async function playAnimation(page: Page) {
-  await controls(page);
-  await page.getByRole('button', { name: 'Motion', exact: true }).click();
-  await page.locator('.motion-buttons').getByRole('button', { name: 'Play animation', exact: true }).click();
-}
 
 test('jumps between prime pages, browses from a minimum, and handles the end of the range', async ({ page }) => {
   await start(page); await controls(page);
@@ -110,7 +105,7 @@ test('shows prime draft errors beside the field and retains the applied prime un
   await expect(relation).toContainText('p 17');
 });
 
-test('builds a source/transform chain with per-rule animation and large exact primes', async ({ page }) => {
+test('builds a source/transform chain with large exact primes', async ({ page }) => {
   await start(page); await controls(page);
   const prime = page.getByLabel('Prime value', { exact: true });
   await prime.fill('9'); await prime.press('Enter'); await expect(page.getByRole('alert')).toContainText('not prime');
@@ -122,8 +117,6 @@ test('builds a source/transform chain with per-rule animation and large exact pr
   await page.getByRole('button', { name: 'Add relation', exact: true }).click();
   await page.getByRole('dialog').getByRole('button', { name: /^Wave / }).click();
   await page.getByLabel('Combine with previous').selectOption('multiply');
-  await page.getByRole('button', { name: 'Animate Phase', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Animate Phase', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await page.getByRole('button', { name: 'Add relation', exact: true }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Twist', exact: true }).click();
   await expect(page.locator('.relation-card')).toHaveCount(3);
@@ -203,161 +196,6 @@ test('migrates legacy saves and manages more than 24 personal presets', async ({
   await expect(page.getByRole('button', { name: 'Rename Renamed recipe copy', exact: true })).toBeVisible();
   await page.reload(); await page.getByRole('button', { name: /Explore presets/ }).click();
   await expect(page.getByRole('button', { name: 'Rename Renamed recipe copy', exact: true })).toBeVisible();
-});
-
-test('a rule changes the pattern over time even when global motion is disabled', async ({ page }) => {
-  await disableWebGL(page);
-  const p = freshPreset(6); p.motion.rotate = false; p.motion.twist = false;
-  await start(page); await page.getByLabel('Open project file').setInputFiles({ name: 'animated.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(p)) });
-  await expect(page.getByLabel('Project name')).toHaveValue('Living interference');
-  const path = page.locator('.artwork [data-layer="interference-a"] path').first();
-  await expect(path).toBeAttached(); const before = await path.getAttribute('d');
-  await playAnimation(page);
-  const canvas = page.locator('.artwork-playback');
-  await expect(canvas).toBeVisible();
-  const sample = () => canvas.evaluate(frame => {
-    const probe = document.createElement('canvas');
-    probe.width = probe.height = 32;
-    const ctx = probe.getContext('2d')!;
-    ctx.drawImage(frame as HTMLCanvasElement, 0, 0, 32, 32);
-    return Array.from(ctx.getImageData(0, 0, 32, 32).data).join(',');
-  });
-  const firstFrame = await sample();
-  await expect.poll(sample).not.toBe(firstFrame);
-  await page.locator('.motion-buttons').getByRole('button', { name: 'Pause', exact: true }).click();
-  await controls(page, false);
-  await expect(path).toBeVisible();
-  await expect.poll(() => path.getAttribute('d')).not.toBe(before);
-  const paused = await path.getAttribute('d');
-  await page.getByRole('button', { name: /Export/ }).click();
-  const download = page.waitForEvent('download');
-  await page.getByRole('button', { name: 'Download SVG', exact: true }).click();
-  const exported = (await bytes(await download)).toString().match(/<path d="([^"]+)"/)?.[1];
-  expect(exported === paused, 'The paused vector path should match the SVG exported at that playhead').toBe(true);
-});
-
-test('edits an automaton, holds the final generation, and restarts or reseeds the grid', async ({ page }) => {
-  await disableWebGL(page);
-  await start(page);
-  await page.getByRole('button', { name: 'Load Pascal Mosaic preset', exact: true }).click();
-  const path = page.locator('.artwork [data-layer="pascal-mosaic-a"] path').first();
-  await expect(path).toBeAttached();
-  const presetPath = await path.getAttribute('d');
-  await controls(page);
-  await expect(page.getByLabel('Source type')).toHaveValue('automaton');
-  await expect(page.getByLabel('Rule', { exact: true })).toHaveValue('pascal');
-  const prime = page.getByLabel('Prime value', { exact: true });
-  await prime.fill('7');
-  await prime.press('Enter');
-  await expect.poll(() => path.getAttribute('d')).not.toBe(presetPath);
-
-  await page.getByRole('button', { name: 'Motion', exact: true }).click();
-  const generation = page.getByRole('slider', { name: 'Generation', exact: true });
-  const generationEntry = page.getByLabel('Generation value', { exact: true });
-  await expect(generation).toHaveValue('3');
-  await generationEntry.fill('62');
-  await generationEntry.press('Enter');
-  await expect(generation).toHaveValue('62');
-  const motion = page.locator('.motion-buttons');
-  await motion.getByRole('button', { name: 'Play animation', exact: true }).click();
-  await expect(generation).toHaveValue('63');
-  await expect(motion.getByRole('button', { name: 'Play animation', exact: true })).toBeVisible();
-  await expect(path).toBeVisible();
-  const finalPath = await path.getAttribute('d');
-
-  await motion.getByRole('button', { name: 'Restart animation', exact: true }).click();
-  await expect(generation).toHaveValue('0');
-  // Restart keeps playback active, so the vector DOM is not the presentation
-  // surface until playback is paused.
-  await motion.getByRole('button', { name: 'Pause', exact: true }).click();
-  await expect.poll(() => path.getAttribute('d')).not.toBe(finalPath);
-  await generationEntry.fill('11');
-  await generationEntry.press('Enter');
-  await page.getByRole('button', { name: 'Design', exact: true }).click();
-  await page.getByText('Composition', { exact: true }).click();
-  const seed = page.getByLabel('Random seed', { exact: true });
-  await seed.fill('42');
-  await seed.press('Enter');
-  await page.getByRole('button', { name: 'Motion', exact: true }).click();
-  await expect(generation).toHaveValue('0');
-
-  await expect(page.getByRole('checkbox', { name: /^Rotation/ })).toHaveCount(0);
-  await generationEntry.fill('62');
-  await generationEntry.press('Enter');
-  await motion.getByRole('button', { name: 'Play animation', exact: true }).click();
-  await expect(generation).toHaveValue('63');
-  await expect(motion.getByRole('button', { name: 'Play animation', exact: true })).toBeVisible();
-  await expect(generation).toHaveValue('63');
-
-  await page.getByRole('button', { name: 'Design', exact: true }).click();
-  await prime.fill('2');
-  await prime.press('Enter');
-  await page.getByLabel('Lattice size', { exact: true }).selectOption('32');
-  await page.getByRole('button', { name: 'Motion', exact: true }).click();
-  await generationEntry.fill('16');
-  await generationEntry.press('Enter');
-  await expect(page.getByText('No marks at this generation.', { exact: false })).toBeVisible();
-  await page.getByRole('button', { name: 'Design', exact: true }).click();
-  await expect(page.getByText('This generation is uniform.', { exact: false })).toBeVisible();
-});
-
-test('captures the presented automaton generation in SVG, PNG, and the project file', async ({ page }) => {
-  await disableWebGL(page);
-  await start(page);
-  await page.getByRole('button', { name: 'Load Crosswind Contours preset', exact: true }).click();
-  const path = page.locator('.artwork [data-layer="crosswind-a"] path').first();
-  await expect(path).toBeAttached();
-  const presetPath = await path.getAttribute('d');
-  await controls(page);
-  await expect(page.getByLabel('Rule', { exact: true })).toHaveValue('neighbor-sum');
-  await expect(page.getByLabel('Lattice size', { exact: true })).toHaveValue('96');
-  await page.getByRole('button', { name: 'Motion', exact: true }).click();
-  const generation = page.getByRole('slider', { name: 'Generation', exact: true });
-  await expect(generation).toHaveValue('16');
-  const motion = page.locator('.motion-buttons');
-  await motion.getByRole('button', { name: 'Play animation', exact: true }).click();
-  await expect.poll(async () => Number(await generation.inputValue())).toBeGreaterThan(16);
-  await motion.getByRole('button', { name: 'Pause', exact: true }).click();
-  const capturedGeneration = Number(await generation.inputValue());
-  expect(capturedGeneration).toBeGreaterThan(16);
-  await expect(path).toBeVisible();
-  await expect.poll(() => path.getAttribute('d')).not.toBe(presetPath);
-  const pausedPath = await path.getAttribute('d');
-  await controls(page, false);
-
-  await page.getByRole('button', { name: /Export/ }).click();
-  const svgDownload = page.waitForEvent('download');
-  await page.getByRole('button', { name: 'Download SVG', exact: true }).click();
-  const svg = await bytes(await svgDownload);
-  expect(svg.toString().match(/<path d="([^"]+)"/)?.[1]).toBe(pausedPath);
-  const svgRecipe = await page.evaluate(text => new DOMParser().parseFromString(text, 'image/svg+xml')
-    .querySelector('#arithmetic-weave-project')!.textContent!, svg.toString());
-  expect(Math.floor(JSON.parse(svgRecipe).motion.time * 4)).toBe(capturedGeneration);
-
-  const jsonDownload = page.waitForEvent('download');
-  await page.getByRole('button', { name: 'Save project', exact: true }).click();
-  const json = await bytes(await jsonDownload);
-  expect(JSON.parse(json.toString())).toEqual(JSON.parse(svgRecipe));
-
-  await page.getByRole('button', { name: /Export/ }).click();
-  await page.getByLabel('Export format').selectOption('export');
-  await page.getByLabel('Resolution', { exact: false }).selectOption('1024');
-  const pngDownload = page.waitForEvent('download');
-  await page.getByRole('button', { name: 'Download PNG', exact: true }).click();
-  const png = await bytes(await pngDownload);
-  expect(png.toString('hex', 0, 8)).toBe('89504e470d0a1a0a');
-  expect(png.readUInt32BE(16)).toBe(1024);
-
-  for (const [name, buffer] of [['paused.weave.json', json], ['paused.svg', svg]] as const) {
-    await page.getByRole('button', { name: 'Load Pascal Mosaic preset', exact: true }).click();
-    await expect(page.getByLabel('Project name')).toHaveValue('Pascal Mosaic');
-    await page.getByLabel('Open project file').setInputFiles({ name, mimeType: name.endsWith('.svg') ? 'image/svg+xml' : 'application/json', buffer });
-    await expect(page.getByLabel('Project name')).toHaveValue('Crosswind Contours');
-    await expect(path).toHaveAttribute('d', pausedPath!);
-    await controls(page);
-    await expect(generation).toHaveValue(String(capturedGeneration));
-    await controls(page, false);
-  }
 });
 
 test('can cancel an expensive render while keeping the last completed SVG', async ({ page }) => {

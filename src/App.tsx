@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
-import { ArrowDown, ArrowUp, Check, ChevronDown, CircleHelp, Copy, Download, Eye, EyeOff, FileJson, FolderOpen, Grid2X2, Layers3, Leaf, LockKeyhole, Maximize2, Network, Palette, Pause, Play, Plus, Redo2, RotateCcw, Settings2, Shuffle, SlidersHorizontal, Sparkles, Square, Trash2, Undo2, UnlockKeyhole, Waves, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, Check, ChevronDown, CircleHelp, Copy, Download, Eye, EyeOff, FileJson, FolderOpen, Grid2X2, Layers3, Leaf, LockKeyhole, Maximize2, Network, Palette, Plus, Redo2, Settings2, Shuffle, SlidersHorizontal, Sparkles, Square, Trash2, Undo2, UnlockKeyhole, Waves, X } from 'lucide-react';
 import RelationEditor from './components/RelationEditor';
 import PresetLibrary, { SavePresetDialog } from './components/PresetLibrary';
-import { AUTOMATON_GENERATIONS_PER_SECOND, automatonGeneration, hasAutomaton, hasRelationAnimation, LAST_AUTOMATON_GENERATION } from './lib/relations';
+import { hasAutomaton } from './lib/relations';
 import { projectFromFile } from './lib/svg';
 import Artboard from './components/Artboard';
 import PresetThumbnail from './components/PresetThumbnail';
-import StudioTutorial from './components/StudioTutorial';
+import GuidedTutorial, { type GuidedTutorialStep } from './components/GuidedTutorial';
 import { DraftInput, IconButton, Modal, Range, Section, Select, Toggle } from './components/Controls';
 import { useProject } from './hooks/useProject';
 import { createLayer, dimensions, PALETTES, serializeProject, type Layer, type Locks, type Project } from './lib/model';
@@ -29,43 +29,106 @@ function formatPlayhead(time: number) {
 
 function nextSeed() { return crypto.getRandomValues(new Uint32Array(1))[0]; }
 
+const guidedTutorialStorageKey = 'arithmetic-weave:guided-tutorial:v1';
+const guidedTutorialSteps: GuidedTutorialStep[] = [
+  {
+    target: 'canvas', title: 'Shape the still artwork',
+    body: 'Drag anywhere on the artwork to bend its invisible mesh. Click it for a localized wave. The image stays static—there is no playback mode.',
+    action: 'Try a drag or click the highlighted artwork.',
+  },
+  {
+    target: 'open-controls', title: 'Open the controls', mobileOnly: true,
+    body: 'On a phone, the controls are tucked away so the artwork gets the full screen.',
+    action: 'Tap the highlighted button.',
+  },
+  {
+    target: 'preset', title: 'Try another composition',
+    body: 'Presets replace the whole recipe instantly. Use them as starting points, then edit every layer and relation yourself.',
+    action: 'Click this highlighted preset.',
+  },
+  {
+    target: 'design', title: 'Open the design controls',
+    body: 'Layers, relations, structure, color, and composition all live here. Select a layer to edit its full recipe.',
+    action: 'Click the highlighted Design tab.',
+  },
+  {
+    target: 'layer', title: 'Select a layer',
+    body: 'Each layer has its own pattern, palette, opacity, blend mode, and relations. The eye button hides or shows it without deleting anything.',
+    action: 'Click the highlighted layer.',
+  },
+  {
+    target: 'relation', title: 'Explore the recipe',
+    body: 'A relation can create a field, combine it with another field, or transform the running result. Expand one to change its prime and parameters.',
+    action: 'Click the highlighted relation.',
+  },
+  {
+    target: 'interaction', title: 'Open interaction controls',
+    body: 'Mesh interaction is controlled separately from the artwork itself. It uses the GPU but keeps the presentation surface clean and invisible.',
+    action: 'Click the highlighted Interaction tab.',
+  },
+  {
+    target: 'mesh-network', title: 'Enable the invisible mesh',
+    body: 'While this is on, dragging the artwork warps the nearest hidden mesh point. Dragging outside the artwork still pans the view when mesh interaction is off.',
+    action: 'Click the highlighted switch.',
+  },
+  {
+    target: 'mesh-influence', title: 'Set the reach',
+    body: 'A smaller radius makes tight, local bends. A larger radius moves a broader neighborhood around your drag.',
+    action: 'Click or drag the highlighted slider.',
+  },
+  {
+    target: 'reset-mesh', title: 'Return to the original image',
+    body: 'This clears every mesh deformation without changing the artwork recipe, seed, layers, or colors.',
+    action: 'Click the highlighted reset button.',
+  },
+  {
+    target: 'new-composition', title: 'Create a variation',
+    body: 'New composition makes a broad change. Mutate makes a smaller one. Lock structure, geometry, or color to protect the parts you like.',
+    action: 'Click the highlighted variation button.',
+  },
+  {
+    target: 'close-controls', title: 'Close the controls', mobileOnly: true,
+    body: 'Close the panel when you want a full-screen view again. The recipe and mesh stay exactly where you left them.',
+    action: 'Tap the highlighted close button.',
+  },
+  {
+    target: 'save-project', title: 'Save your recipe',
+    body: 'Your latest project is also kept on this device. Save project downloads a portable .weave.json you can reopen later.',
+    action: 'Click the highlighted save button.',
+  },
+  {
+    target: 'export', title: 'Export your image',
+    body: 'Export SVG for editable vector paths, or PNG for a still image up to 4096 pixels. Preview pan and zoom are excluded.',
+    action: 'Click the highlighted export button.',
+  },
+  {
+    title: 'You are ready',
+    body: 'Everything is yours to explore: presets, layers, relations, invisible mesh shaping, variations, saving, and export. Come back to this walkthrough anytime from Tutorial.',
+  },
+];
+
 export default function App() {
   const { project, editing, getCurrent, edit, begin, end, goBack, goForward, canUndo, canRedo, saved, ready } = useProject();
   const [selected, setSelected] = useState(project.layers[0].id);
   const layer = project.layers.find(l => l.id === selected) ?? project.layers[0];
-  const [playing, setPlaying] = useState(false);
-  const [playbackRevision, setPlaybackRevision] = useState(0);
   const [meshNetworkEnabled, setMeshNetworkEnabled] = useState(false);
   const [meshInfluence, setMeshInfluence] = useState(180);
   const [meshResetRevision, setMeshResetRevision] = useState(0);
-  const hasVisibleAutomaton = project.layers.some(l => l.visible && l.opacity > 0 && hasAutomaton(l.relations));
-  const hasVisibleArtwork = project.layers.some(l => l.visible && l.opacity > 0
-    && l.relations.some(relation => relation.kind === 'source' && relation.enabled));
   const presentedTime = useRef<number | null>(null);
-  const [presentedGeneration, setPresentedGeneration] = useState(automatonGeneration(project.motion.time));
-  const elapsed = useRef(project.motion.time);
-  const playhead = useRef<HTMLOutputElement | null>(null);
-  const updatePlayhead = useCallback((time: number) => {
-    elapsed.current = time;
-    if (playhead.current) playhead.current.textContent = formatPlayhead(time);
-  }, []);
   const clock = useRef(project.motion.time);
+  const [tutorialOpen, setTutorialOpen] = useState(false);
   const [editSession, resetDrafts] = useState(0);
   const undoProject = useCallback(() => {
-    setPlaying(false);
     const previous = goBack();
     resetDrafts(count => count + 1);
     clock.current = previous.motion.time;
-    updatePlayhead(previous.motion.time);
-  }, [goBack, updatePlayhead]);
+  }, [goBack]);
   const redoProject = useCallback(() => {
-    setPlaying(false);
     const next = goForward();
     resetDrafts(count => count + 1);
     clock.current = next.motion.time;
-    updatePlayhead(next.motion.time);
-  }, [goForward, updatePlayhead]);
-  const [tab, setTab] = useState<'design' | 'motion'>('design');
+  }, [goForward]);
+  const [tab, setTab] = useState<'design' | 'interaction'>('design');
   const [mobilePanel, setMobilePanel] = useState(false);
   const controlsButton = useRef<HTMLButtonElement>(null);
   const inspector = useRef<HTMLElement>(null);
@@ -77,7 +140,7 @@ export default function App() {
     viewport.addEventListener('change', resize);
     return () => { viewport.removeEventListener('change', resize); controlsButton.current?.focus(); };
   }, [mobilePanel]);
-  const [modal, setModal] = useState<'export' | 'help' | 'gallery' | 'savePreset' | null>(null);
+  const [modal, setModal] = useState<'export' | 'gallery' | 'savePreset' | null>(null);
   const [toast, setToast] = useState('');
   const [locks, setLocks] = useState<Locks>({ structure: false, geometry: false, colors: false });
   const [exportSize, setExportSize] = useState(2048), [transparent, setTransparent] = useState(false), [exporting, setExporting] = useState(false);
@@ -95,14 +158,12 @@ export default function App() {
       Object.keys(next).every(key => previous[key] === next[key]) ? previous : next);
   }, []);
 
-  useEffect(() => { clock.current = project.motion.time; updatePlayhead(project.motion.time); }, [project.motion.time, updatePlayhead]);
+  useEffect(() => { clock.current = project.motion.time; }, [project.motion.time]);
   useEffect(() => { setLayerPage(page => Math.min(page, Math.max(0, Math.ceil(project.layers.length / 20) - 1))); }, [project.layers.length]);
   useEffect(() => { if (!toast) return; const id = setTimeout(() => setToast(''), 6000); return () => clearTimeout(id); }, [toast]);
 
   const patchLayer = (patch: Partial<Layer>) => edit(p => ({ ...p, layers: p.layers.map(l => l.id === layer.id ? { ...l, ...patch } : l) }));
-  const patchMotion = (patch: Partial<Project['motion']>) => edit(p => ({ ...p, motion: { ...p.motion, ...patch } }));
-  const captureTime = useCallback((time: number) => playing ? presentedTime.current ?? time : clock.current, [playing]);
-  const snapshot = useCallback((): Project => ({ ...project, motion: { ...project.motion, time: captureTime(project.motion.time) } }), [project, captureTime]);
+  const snapshot = useCallback((): Project => ({ ...project, motion: { ...project.motion, time: clock.current } }), [project]);
   const save = useCallback(() => {
     const active = document.activeElement;
     // Blur commits a focused draft before the shortcut reads the history snapshot.
@@ -118,73 +179,19 @@ export default function App() {
       return;
     }
     const current = getCurrent();
-    const target = { ...current, motion: { ...current.motion, time: captureTime(current.motion.time) } };
+    const target = { ...current, motion: { ...current.motion, time: clock.current } };
     download(new Blob([serializeProject(target)], { type: 'application/json' }), `${fileName(current.name)}.weave.json`);
     notify('Project downloaded. Open this file to continue on any device.');
-  }, [captureTime, getCurrent, notify]);
-  const resetPlayhead = (time: number) => {
-    setPlaying(false);
-    presentedTime.current = null;
-    clock.current = time;
-    updatePlayhead(time);
-  };
-  const seek = (time: number) => {
-    resetPlayhead(time);
-    patchMotion({ time });
-  };
-  const normalizeBreathingMotion = useCallback(() => {
-    // Automata keep their discrete generation animation. Every other preset
-    // receives the selected build-then-breathe presentation.
-    const breathe = !hasVisibleAutomaton;
-    if (!project.motion.rotate && (!breathe || project.motion.twist)) return;
-    edit(current => ({ ...current, motion: {
-      ...current.motion,
-      rotate: false,
-      twist: breathe ? true : current.motion.twist,
-      amplitude: Math.max(current.motion.amplitude, breathe ? 0.35 : 0),
-    }}));
-  }, [edit, hasVisibleAutomaton, project.motion.rotate, project.motion.twist]);
-  // Restart is a playback-clock transition. It resumes playback from the
-  // incremental build and does not clone the current project or scene.
-  const restartAnimation = useCallback(() => {
-    if (!hasVisibleArtwork) return;
-    presentedTime.current = null;
-    clock.current = 0;
-    updatePlayhead(0);
-    setPresentedGeneration(0);
-    setPlaybackRevision(revision => revision + 1);
-    normalizeBreathingMotion();
-    setPlaying(true);
-  }, [hasVisibleArtwork, normalizeBreathingMotion, updatePlayhead]);
-  const changeSeed = (seed: number) => {
-    setPlaying(false);
-    presentedTime.current = null;
-    if (seed === project.seed) return;
-    const resetGeneration = project.layers.some(l => hasAutomaton(l.relations));
-    if (resetGeneration) resetPlayhead(0);
-    edit(p => ({ ...p, seed, motion: { ...p.motion, rotate: false, ...(resetGeneration ? { time: 0 } : {}) }}));
-  };
-  const pause = () => {
-    // Keep playback state and the captured playhead in one React commit so the
-    // GPU renderer cannot restore full detail twice from split state updates.
-    const time = captureTime(project.motion.time);
-    flushSync(() => seek(time));
-  };
-  const onAutomatonFrame = (time: number, finished: boolean) => {
-    setPresentedGeneration(automatonGeneration(time));
-    if (playing && finished) seek(time);
-  };
-  const togglePlayback = () => {
-    if (playing) { pause(); return; }
-    if (!hasVisibleArtwork) return;
-    // Animation is build-then-breathe only. Legacy rotation is disabled so the
-    // canvas can never spin during presentation.
-    normalizeBreathingMotion();
-    presentedTime.current = null;
-    setPresentedGeneration(automatonGeneration(project.motion.time));
-    setPlaying(true);
-  };
-
+  }, [getCurrent, notify]);
+  const finishTutorial = useCallback(() => {
+    try { localStorage.setItem(guidedTutorialStorageKey, 'finished'); } catch { /* Private mode can still use the tutorial in this tab. */ }
+    setTutorialOpen(false);
+  }, []);
+  useEffect(() => {
+    if (!ready || navigator.webdriver) return;
+    try { if (localStorage.getItem(guidedTutorialStorageKey) === null) setTutorialOpen(true); }
+    catch { setTutorialOpen(true); }
+  }, [ready]);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement;
@@ -197,9 +204,16 @@ export default function App() {
     window.addEventListener('keydown', key); return () => window.removeEventListener('keydown', key);
   }, [save, undoProject, redoProject]);
 
+  const changeSeed = (seed: number) => {
+    if (seed === project.seed) return;
+    const resetGeneration = project.layers.some(l => hasAutomaton(l.relations));
+    if (resetGeneration) clock.current = 0;
+    edit(p => ({ ...p, seed, motion: { ...p.motion, rotate: false, ...(resetGeneration ? { time: 0 } : {}) }}));
+  };
+  const startTutorial = () => setTutorialOpen(true);
   const load = (p: Project, presetId?: string) => {
     resetDrafts(n => n + 1); setLoadedPresetId(presetId); setLayerPage(0); setProjectRevision(revision => revision + 1);
-    setPlaying(false); clock.current = p.motion.time; updatePlayhead(p.motion.time); edit(structuredClone(p)); setSelected(p.layers[0].id);
+    clock.current = p.motion.time; edit(structuredClone(p)); setSelected(p.layers[0].id);
   };
   const importFile = async (file?: File) => {
     if (!file) return;
@@ -219,9 +233,9 @@ export default function App() {
   };
   const makeVariation = (gentle: boolean) => {
     if (Object.values(locks).every(Boolean)) { notify('Unlock a parameter group to create a variation.'); return; }
-    setPlaying(false); clock.current = 0; updatePlayhead(0); edit(varyProject(snapshot(), nextSeed(), locks, gentle));
+    clock.current = 0; edit(varyProject(snapshot(), nextSeed(), locks, gentle));
   };
-  const savePreset = () => { if (playing) pause(); setModal('savePreset'); };
+  const savePreset = () => setModal('savePreset');
   const exportArtwork = async (format = exportFormat, target = snapshot(), close = true) => {
     setExporting(true); setExportProgress('Preparing vector geometry…'); const engine = new Renderer(); exportEngine.current = engine;
     try {
@@ -243,11 +257,11 @@ export default function App() {
       <a className="brand" href="./" onClick={e => e.preventDefault()} aria-label="Arithmetic Weave studio"><span className="brand-symbol"><WeaveMark /></span><span>arithmetic<span className="brand-light">weave</span><small>GENERATIVE ART STUDIO</small></span></a>
       <div className="header-note"><span className="little-line" /> An exploration of numbers & form</div>
       <div className="header-actions">
-        <IconButton label="Open studio tutorial" onClick={() => setModal('help')}><CircleHelp size={19} /></IconButton><span className="header-divider" />
+        <IconButton label="Open guided tutorial" onClick={startTutorial}><CircleHelp size={19} /></IconButton><span className="header-divider" />
         <button className="button subtle open-button" aria-label="Open project" onClick={() => input.current?.click()}><FolderOpen size={16} /><span>Open</span></button>
         <button className="button subtle preset-save-button" aria-label="Save preset" onClick={savePreset}><Plus size={16} /><span>Save preset</span></button>
-        <button className="button subtle save-button" aria-label="Save project" onClick={save}><FileJson size={16} /><span>Save project</span></button>
-        <button className="button primary" onClick={() => { if (playing) pause(); setModal('export'); }}><Download size={16} /><span>Export</span><span className="export-extension">SVG</span></button>
+        <button className="button subtle save-button" data-tutorial-target="save-project" aria-label="Save project" onClick={save}><FileJson size={16} /><span>Save project</span></button>
+        <button className="button primary" data-tutorial-target="export" onClick={() => setModal('export')}><Download size={16} /><span>Export</span><span className="export-extension">SVG</span></button>
       </div>
       <input ref={input} className="visually-hidden" type="file" accept=".json,.svg,application/json,image/svg+xml" aria-label="Open project file" onChange={e => void importFile(e.target.files?.[0])} />
     </header>
@@ -259,14 +273,14 @@ export default function App() {
           <div className="studio-actions"><div className="history-buttons"><IconButton label="Undo" onClick={undoProject} disabled={!canUndo}><Undo2 size={17} /></IconButton><IconButton label="Redo" onClick={redoProject} disabled={!canRedo}><Redo2 size={17} /></IconButton></div><span className="tool-divider" /><button className="button text-button gallery-button" onClick={() => setModal('gallery')}><Grid2X2 size={15} /><span>Preset library</span></button></div>
         </div>
 
-        <div className="stage" style={{ '--art-background': project.background } as React.CSSProperties}>
+        <div className="stage" data-tutorial-target="canvas" style={{ '--art-background': project.background } as React.CSSProperties}>
           <div className="stage-caption"><span className="eyebrow">THE BEAUTY BETWEEN NUMBERS</span><span className="stage-subtitle">A little structure. Infinite possibility.</span></div>
           <div className="stage-format"><span>{project.aspect === 'square' ? '1:1' : project.aspect === 'portrait' ? '3:4' : '4:3'}</span><Square size={12} /></div>
-          <Artboard key={ready ? 'ready' : 'restoring'} editing={editing} onNotices={updateNotices} project={project} playing={playing} playbackRevision={playbackRevision} clock={clock} presentedTime={presentedTime} onError={message => { notify(message); }} onFrame={updatePlayhead} onAutomatonFrame={onAutomatonFrame} projectRevision={projectRevision} meshNetworkEnabled={meshNetworkEnabled} meshInfluence={meshInfluence} meshResetRevision={meshResetRevision} />
+          <Artboard key={ready ? 'ready' : 'restoring'} editing={editing} onNotices={updateNotices} project={project} playing={false} playbackRevision={0} clock={clock} presentedTime={presentedTime} onError={message => { notify(message); }} onFrame={() => {}} onAutomatonFrame={() => {}} projectRevision={projectRevision} meshNetworkEnabled={meshNetworkEnabled} meshInfluence={meshInfluence} meshResetRevision={meshResetRevision} />
           <div className="stage-footnote"><span className="formula-label">{visiblePrimes.length ? visiblePrimes.map(p => `p ${p}`).join(' / ') : project.layers.some(l => l.visible) ? 'Procedural field' : 'All layers hidden'}</span><span>{project.layers.filter(l => l.visible).length} {project.layers.filter(l => l.visible).length === 1 ? 'layer' : 'layers'} · seed {project.seed}</span></div>
         </div>
 
-        <div className="preset-tray"><div className="tray-heading"><span className="eyebrow">A PLACE TO BEGIN</span><div className="tray-actions"><button onClick={() => setModal('help')}>Tutorial <CircleHelp size={13} /></button><button onClick={() => setModal('gallery')}>Explore presets <Plus size={12} /></button></div></div><div className="preset-strip">{PRESETS.map((p, index) => <button key={p.id} className={`preset-card ${activePreset === p.id ? 'selected' : ''}`} onClick={() => load(freshPreset(index))} aria-label={`Load ${p.project.name} preset`}><div className="preset-image"><PresetThumbnail project={p.project} paused={playing || editing || !ready} />{activePreset === p.id && <span className="preset-selected"><Check size={10} /></span>}</div><span>{p.project.name}</span><small>{p.category}</small></button>)}</div></div>
+        <div className="preset-tray"><div className="tray-heading"><span className="eyebrow">A PLACE TO BEGIN</span><div className="tray-actions"><button onClick={startTutorial}>Tutorial <CircleHelp size={13} /></button><button onClick={() => setModal('gallery')}>Explore presets <Plus size={12} /></button></div></div><div className="preset-strip">{PRESETS.map((p, index) => <button key={p.id} className={`preset-card ${activePreset === p.id ? 'selected' : ''}`} data-tutorial-target={index === 0 ? 'preset' : undefined} onClick={() => load(freshPreset(index))} aria-label={`Load ${p.project.name} preset`}><div className="preset-image"><PresetThumbnail project={p.project} paused={editing || !ready} />{activePreset === p.id && <span className="preset-selected"><Check size={10} /></span>}</div><span>{p.project.name}</span><small>{p.category}</small></button>)}</div></div>
         <footer className="studio-footer"><span><WeaveMark size={14} /> Made of mathematics. Shaped by you.</span></footer>
       </section>
 
@@ -277,11 +291,11 @@ export default function App() {
             event.preventDefault(); setMobilePanel(false);
           }
         }} className={`inspector ${mobilePanel ? 'mobile-open' : ''}`} aria-label="Artwork controls">
-        <div className="inspector-heading"><div className="inspector-tabs"><button className={tab === 'design' ? 'selected' : ''} onClick={() => setTab('design')}><SlidersHorizontal size={15} /> Design</button><button className={tab === 'motion' ? 'selected' : ''} onClick={() => setTab('motion')}><Waves size={16} /> Motion</button></div><IconButton className="close-controls" label="Close controls" onClick={() => setMobilePanel(false)}><X size={19} /></IconButton><span className="inspector-heading-icon"><Settings2 size={16} /></span></div>
+        <div className="inspector-heading"><div className="inspector-tabs"><button data-tutorial-target="design" className={tab === 'design' ? 'selected' : ''} onClick={() => setTab('design')}><SlidersHorizontal size={15} /> Design</button><button data-tutorial-target="interaction" className={tab === 'interaction' ? 'selected' : ''} onClick={() => setTab('interaction')}><Network size={16} /> Interaction</button></div><IconButton className="close-controls" dataTutorialTarget="close-controls" label="Close controls" onClick={() => setMobilePanel(false)}><X size={19} /></IconButton><span className="inspector-heading-icon"><Settings2 size={16} /></span></div>
         <div className="inspector-scroll" key={`${editSession}-${layer.id}`}>
           {tab === 'design' ? <>
             <Section title="Layers" icon={<Layers3 size={15} />} badge={<span className="count-badge">{project.layers.length}</span>}>
-              <div className="layer-list">{project.layers.slice(layerPage * 20, (layerPage + 1) * 20).map((l, localIndex) => <div className={`layer-row ${layer.id === l.id ? 'selected' : ''}`} key={l.id}><button className="layer-select" onClick={() => setSelected(l.id)} aria-pressed={layer.id === l.id}><span className="layer-swatch" style={{ background: `linear-gradient(135deg, ${l.colors[1]}, ${l.colors[3]})` }}><WeaveMark size={22} /></span><span><strong>{l.name}</strong><small>{l.relations.length} relations <span>·</span> {l.style}</small></span></button><IconButton label={`${l.visible ? 'Hide' : 'Show'} layer ${layerPage * 20 + localIndex + 1}`} onClick={() => edit(p => ({ ...p, layers: p.layers.map(item => item.id === l.id ? { ...item, visible: !item.visible } : item) }))}>{l.visible ? <Eye size={14} /> : <EyeOff size={14} />}</IconButton></div>)}</div>
+              <div className="layer-list">{project.layers.slice(layerPage * 20, (layerPage + 1) * 20).map((l, localIndex) => <div className={`layer-row ${layer.id === l.id ? 'selected' : ''}`} key={l.id} data-tutorial-target={localIndex === 0 ? 'layer' : undefined}><button className="layer-select" onClick={() => setSelected(l.id)} aria-pressed={layer.id === l.id}><span className="layer-swatch" style={{ background: `linear-gradient(135deg, ${l.colors[1]}, ${l.colors[3]})` }}><WeaveMark size={22} /></span><span><strong>{l.name}</strong><small>{l.relations.length} relations <span>·</span> {l.style}</small></span></button><IconButton label={`${l.visible ? 'Hide' : 'Show'} layer ${layerPage * 20 + localIndex + 1}`} onClick={() => edit(p => ({ ...p, layers: p.layers.map(item => item.id === l.id ? { ...item, visible: !item.visible } : item) }))}>{l.visible ? <Eye size={14} /> : <EyeOff size={14} />}</IconButton></div>)}</div>
               {project.layers.length > 20 && <div className="list-pagination"><button disabled={!layerPage} onClick={() => setLayerPage(layerPage - 1)}>Previous</button><span>{layerPage * 20 + 1}–{Math.min(project.layers.length, (layerPage + 1) * 20)} / {project.layers.length}</span><button disabled={(layerPage + 1) * 20 >= project.layers.length} onClick={() => setLayerPage(layerPage + 1)}>Next</button></div>}
               <div className="layer-actions"><button className="add-layer" onClick={() => addLayer()}><Plus size={13} /> Add layer</button><div><IconButton label="Move layer up" disabled={project.layers[0].id === layer.id} onClick={() => moveLayer(-1)}><ArrowUp size={13} /></IconButton><IconButton label="Move layer down" disabled={project.layers.at(-1)!.id === layer.id} onClick={() => moveLayer(1)}><ArrowDown size={13} /></IconButton><IconButton label="Duplicate layer" onClick={() => addLayer(true)}><Copy size={13} /></IconButton><IconButton label="Delete layer" disabled={project.layers.length <= 1} onClick={() => { const layers = project.layers.filter(l => l.id !== layer.id); edit({ ...project, layers }); setSelected(layers[0].id); }}><Trash2 size={13} /></IconButton></div></div>
               <label className="layer-name-field"><span>Layer name</span><DraftInput label="Layer name" value={layer.name} maxLength={60} onCommit={name => patchLayer({ name })} /></label>
@@ -321,25 +335,25 @@ export default function App() {
               }} onCommit={raw => changeSeed(Number(raw))} /></label>
               <button className="button full secondary" onClick={savePreset}><Plus size={15} /> Save to preset library</button>
             </Section>
-          </> : <div className="motion-panel"><div className="motion-intro"><span className="motion-symbol"><Waves size={30} /></span><p className="eyebrow">PATTERNS IN MOTION</p><h2>Let the weave breathe.</h2><p>Turn a still composition into a slow, living study of shape and symmetry.</p></div><Toggle label="Procedural breathing" hint="Builds the image in, then breathes it on the GPU without rotating the canvas" checked={project.motion.twist} onChange={twist => patchMotion({ twist, rotate: false })} /><Toggle label="Mesh network" hint="Keep the artwork still, drag lattice points to shape it, and click for a local wave" checked={meshNetworkEnabled} onChange={setMeshNetworkEnabled} /><Range label="Mesh influence" value={meshInfluence} min={80} max={320} step={10} suffix=" px" begin={begin} end={end} onChange={setMeshInfluence} /><button className="button secondary full" onClick={() => setMeshResetRevision(revision => revision + 1)}><Network size={15} /> Reset mesh network</button><Range label="Motion speed" value={project.motion.speed} min={1} max={30} step={1} begin={begin} end={end} onChange={speed => patchMotion({ speed })} /><Range label="Breath amplitude" value={project.motion.amplitude} min={0} max={2} step={0.05} begin={begin} end={end} onChange={amplitude => patchMotion({ amplitude })} /><div className="motion-time"><span>PLAYHEAD</span><output ref={playhead}>{formatPlayhead(elapsed.current)}</output></div>
-          {hasVisibleAutomaton && <div onFocusCapture={() => { if (playing) pause(); }}>
-            <Range label="Generation" value={playing ? presentedGeneration : automatonGeneration(project.motion.time)}
-              min={0} max={LAST_AUTOMATON_GENERATION} step={1} begin={begin} end={end}
-              onChange={generation => seek(generation / AUTOMATON_GENERATIONS_PER_SECOND)} />
+          </> : <div className="motion-panel">
+            <div className="motion-intro"><span className="motion-symbol"><Network size={30} /></span><p className="eyebrow">SHAPE WITHOUT PLAYBACK</p><h2>Mold the still image.</h2><p>The mesh is invisible. Drag the artwork to bend it and click it for a local wave.</p></div>
+            <div data-tutorial-target="mesh-network"><Toggle label="Mesh network" hint="Keep the artwork still, drag it to shape the invisible mesh, and click for a local wave" checked={meshNetworkEnabled} onChange={setMeshNetworkEnabled} /></div>
+            <div data-tutorial-target="mesh-influence"><Range label="Mesh influence" value={meshInfluence} min={80} max={320} step={10} suffix=" px" begin={begin} end={end} onChange={setMeshInfluence} /></div>
+            <button className="button secondary full" data-tutorial-target="reset-mesh" onClick={() => setMeshResetRevision(revision => revision + 1)}><Network size={15} /> Reset mesh network</button>
+            <p className="panel-hint">The mesh is intentionally invisible. While it is enabled, dragging the artwork warps the nearest hidden control point; clicking sends a localized wave. Disable it to drag the view normally. No playback or animation button is included.</p>
           </div>}
-          <div className="motion-buttons"><button className="button primary" onClick={togglePlayback} disabled={!hasVisibleArtwork}>{playing ? <Pause size={16} /> : <Play size={16} />}{playing ? 'Pause' : 'Play animation'}</button><IconButton label="Restart animation" onClick={restartAnimation} disabled={!hasVisibleArtwork}><RotateCcw size={17} /></IconButton></div><p className="panel-hint">Animate individual relation parameters using their wave buttons in Design. Pause at a moment you love, then export it as a full-resolution image. Playback incrementally builds a lighter GPU mesh, then breathes it with shader transforms. The mesh network keeps the still image static while you drag its lattice points; clicks send localized waves. Pausing restores the full-detail composition for export.</p></div>}
         </div>
-        <div className="variation-panel"><div className="variation-label"><span className="eyebrow">LEAVE ROOM FOR CHANCE</span><Sparkles size={13} /></div><div className="variation-buttons"><button className="button primary" onClick={() => makeVariation(false)}><Shuffle size={15} /> New composition</button><button className="button secondary" onClick={() => makeVariation(true)} title="Make a gentle variation"><Sparkles size={15} /> Mutate</button></div><div className="locks"><span>Keep</span>{(['structure', 'geometry', 'colors'] as const).map(key => <button key={key} className={locks[key] ? 'locked' : ''} aria-pressed={locks[key]} title={`${locks[key] ? 'Unlock' : 'Lock'} ${key} during randomization`} onClick={() => setLocks(v => ({ ...v, [key]: !v[key] }))}>{locks[key] ? <LockKeyhole size={10} /> : <UnlockKeyhole size={10} />}{key === 'colors' ? 'color' : key}</button>)}</div></div>
+        <div className="variation-panel"><div className="variation-label"><span className="eyebrow">LEAVE ROOM FOR CHANCE</span><Sparkles size={13} /></div><div className="variation-buttons"><button className="button primary" data-tutorial-target="new-composition" onClick={() => makeVariation(false)}><Shuffle size={15} /> New composition</button><button className="button secondary" onClick={() => makeVariation(true)} title="Make a gentle variation"><Sparkles size={15} /> Mutate</button></div><div className="locks"><span>Keep</span>{(['structure', 'geometry', 'colors'] as const).map(key => <button key={key} className={locks[key] ? 'locked' : ''} aria-pressed={locks[key]} title={`${locks[key] ? 'Unlock' : 'Lock'} ${key} during randomization`} onClick={() => setLocks(v => ({ ...v, [key]: !v[key] }))}>{locks[key] ? <LockKeyhole size={10} /> : <UnlockKeyhole size={10} />}{key === 'colors' ? 'color' : key}</button>)}</div></div>
       </aside>
     </main>
     {!ready && <div className="restore-indicator" role="status">Restoring your local studio…</div>}
-    <button ref={controlsButton} inert={mobilePanel} aria-controls="artwork-controls" aria-expanded={mobilePanel} className="mobile-controls-button button primary" onClick={() => setMobilePanel(true)}><SlidersHorizontal size={16} /> Open controls</button>
+    <button ref={controlsButton} inert={mobilePanel} data-tutorial-target="open-controls" aria-controls="artwork-controls" aria-expanded={mobilePanel} className="mobile-controls-button button primary" onClick={() => setMobilePanel(true)}><SlidersHorizontal size={16} /> Open controls</button>
     {toast && <div className="toast" role="status"><span>{toast}</span><IconButton label="Dismiss notification" onClick={() => setToast('')}><X size={15} /></IconButton></div>}
 
     {modal === 'export' && <Modal title="Take your weave with you." subtitle="True vector paths, or a full-resolution PNG." onClose={() => { if (!exporting) setModal(null); }}><div className="export-preview"><PresetThumbnail project={project} /><div><strong>{project.name}</strong><span>{project.layers.length} layers · editable recipe</span></div></div><Select label="Export format" value={exportFormat} onChange={setExportFormat} options={[{ value: 'svg', label: 'SVG · Vector + editable recipe' }, { value: 'export', label: 'PNG · Raster image' }]} /><Select label="Resolution · longest side" value={String(exportSize)} onChange={v => setExportSize(Number(v))} options={[{ value: '1024', label: '1024 px · Small' }, { value: '2048', label: '2048 px · Recommended' }, { value: '4096', label: '4096 px · Large' }]} /><Toggle label="Transparent background" checked={transparent} onChange={setTransparent} /><p className="panel-hint">{exportFormat === 'svg' ? 'SVG keeps its paths sharp at any zoom. Open it here to recover every editable relation.' : `${dimensions(project.aspect, exportSize).join(' × ')} pixels.`} Preview pan and zoom are excluded.</p><button className="button primary full export-submit" disabled={exporting} onClick={() => void exportArtwork()}>{exporting ? <span className="spinner" /> : <Download size={16} />}{exporting ? 'Rendering…' : `Download ${exportFormat === 'svg' ? 'SVG' : 'PNG'}`}</button>{exporting && <div className="export-work"><p role="status">{exportProgress}</p><button className="button secondary full" onClick={() => exportEngine.current?.cancel()}>Cancel export</button></div>}</Modal>}
     {modal === 'savePreset' && <SavePresetDialog project={snapshot()} existingId={loadedPresetId} onClose={() => setModal(null)} onSaved={id => { setLoadedPresetId(id); setModal(null); }} notify={notify} />}
     {modal === 'gallery' && <PresetLibrary current={snapshot()} onLoad={load} onClose={() => setModal(null)} onSave={savePreset} onDownload={p => { void exportArtwork('svg', p, false); }} notify={notify} />}
 
-    {modal === 'help' && <StudioTutorial onClose={() => setModal(null)} />}
+    {tutorialOpen && <GuidedTutorial steps={guidedTutorialSteps} onFinish={finishTutorial} />}
   </div>;
 }

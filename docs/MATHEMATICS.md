@@ -32,7 +32,7 @@ $$
 
 Each entry is the product of its row and column weights from the Pascal row $(1,2,1)$. Applying either stencil repeatedly adds contributions along paths from the starting cells. The automaton takes the sum modulo the chosen prime after each step, so different primes keep different remainders from the same weighted paths. The arithmetic uses exact integers, and the drawing scales the residues by the largest residue in that generation.
 
-Try **Pascal Mosaic** or **Crosswind Contours**. Change the prime or rule in Relations and keep the seed to compare the same starting grid. In Motion, play or choose a generation from 0 to 63. The SVG export keeps the recipe and generation, and PNG gives you a still image.
+Try **Pascal Mosaic** or **Crosswind Contours**. Change the prime or rule in Relations and keep the seed to compare the same starting grid. The SVG export keeps the recipe, and PNG gives you a still image.
 
 ### Seeking a generation
 

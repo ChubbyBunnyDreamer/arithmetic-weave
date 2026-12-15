@@ -82,7 +82,6 @@ export default function Artboard({ project, playing, editing, playbackRevision =
   const drag = useRef<{ id: number; view: View; start: Point } | null>(null);
   const pointerRipple = useRef<PointerRipple | null>(null);
   const pausedRippleFrame = useRef(0);
-  const meshNetworkRef = useRef<SVGSVGElement>(null);
   const meshOffsets = useRef<MeshOffset[]>(Array.from({ length: meshNetworkNodeCount }, () => ({ x: 0, y: 0 })));
   const [meshOffsetsState, setMeshOffsetsState] = useState<MeshOffset[]>(meshOffsets.current);
   const [meshViewZoom, setMeshViewZoom] = useState(1);
@@ -319,8 +318,6 @@ export default function Artboard({ project, playing, editing, playbackRevision =
     if (artwork.current) artwork.current.style.transform = presentationTransform;
     // The network overlay lives in viewport coordinates and follows exactly the
     // same camera transform as the artwork without becoming a second surface.
-    const networkTransform = `translate3d(${view.x + (1 - view.zoom) * width / 2}px, ${view.y + (1 - view.zoom) * height / 2}px, 0) scale(${view.zoom})`;
-    if (meshNetworkRef.current) meshNetworkRef.current.style.transform = networkTransform;
     activeCamera.current = { viewport, zoom: view.zoom };
     if (meshViewZoomRef.current !== view.zoom) {
       meshViewZoomRef.current = view.zoom;
@@ -1017,24 +1014,10 @@ export default function Artboard({ project, playing, editing, playbackRevision =
     if (meshDrag.current?.id !== pointerId) return;
     meshDrag.current = null;
   };
-  const currentMeshNodes = meshNodeOrigins.map((base, index) => ({
-    x: base.x + meshOffsetsState[index].x,
-    y: base.y + meshOffsetsState[index].y,
-  }));
-  const meshEdges = currentMeshNodes.length >= meshNetworkNodeCount
-    ? currentMeshNodes.flatMap((_, index) => {
-      const column = index % 5, row = Math.floor(index / 5);
-      const edges: Array<[number, number]> = [];
-      if (column < 4) edges.push([index, index + 1]);
-      if (row < 4) edges.push([index, index + 5]);
-      return edges;
-    })
-    : [];
   return <div className="artboard-shell">
-    <div ref={host} className="artboard-host" onDoubleClick={e => { if (!(e.target as Element).closest('button,.mesh-node')) reset(); }}
+    <div ref={host} className="artboard-host" onDoubleClick={e => { if (!(e.target as Element).closest('button')) reset(); }}
       onPointerDown={e => {
         const target = e.target as Element;
-        const meshNode = meshNetworkEnabled && showGpu ? target.closest<SVGCircleElement>('.mesh-node') : null;
         if (!target.closest('button')) {
           const bounds = e.currentTarget.getBoundingClientRect();
           pointerRipple.current = { x: e.clientX - bounds.left, y: e.clientY - bounds.top, start: performance.now() };
@@ -1042,12 +1025,17 @@ export default function Artboard({ project, playing, editing, playbackRevision =
         }
         if (e.button !== 0 || drag.current || target.closest('button')) return;
         e.currentTarget.setPointerCapture(e.pointerId);
-        if (meshNode) {
-          const node = Number(meshNode.dataset.nodeIndex);
-          if (Number.isInteger(node) && node >= 0 && node < meshNetworkNodeCount) {
-            meshDrag.current = { id: e.pointerId, node };
-            return;
+        if (meshNetworkEnabled && showGpu) {
+          // The lattice is intentionally invisible. Dragging selects the
+          // nearest hidden control point, so the artwork remains uncluttered.
+          const point = localPointer(e);
+          let nearest = 0, nearestDistance = Number.POSITIVE_INFINITY;
+          for (let index = 0; index < meshNetworkNodeCount; index++) {
+            const distance = Math.hypot(point.x - meshNodeOrigins[index].x, point.y - meshNodeOrigins[index].y);
+            if (distance < nearestDistance) { nearestDistance = distance; nearest = index; }
           }
+          meshDrag.current = { id: e.pointerId, node: nearest };
+          return;
         }
         if (e.pointerType === 'touch') return;
         drag.current = { id: e.pointerId, view: pendingView.current, start: { x: e.clientX, y: e.clientY } };
@@ -1083,14 +1071,6 @@ export default function Artboard({ project, playing, editing, playbackRevision =
           </g>
         </svg>
       </div>
-      {meshNetworkEnabled && showGpu && <svg ref={meshNetworkRef} className="mesh-network" width={width} height={height} viewBox={`0 0 ${width} ${height}`} aria-hidden="true">
-        <g className="mesh-network-edges">
-          {meshEdges.map(([start, end]) => <line key={`${start}-${end}`} strokeWidth={1 / meshViewZoom} x1={currentMeshNodes[start].x} y1={currentMeshNodes[start].y} x2={currentMeshNodes[end].x} y2={currentMeshNodes[end].y} />)}
-        </g>
-        <g className="mesh-network-nodes">
-          {currentMeshNodes.map((node, index) => <circle key={index} className="mesh-node" data-node-index={index} strokeWidth={1.5 / meshViewZoom} cx={node.x} cy={node.y} r={7 / meshViewZoom} />)}
-        </g>
-      </svg>}
       {rendering && <div className="render-status" role="status"><span>{progress}</span><button className="button secondary" onClick={() => { cancelPreview.current(); setRendering(false); }}>Cancel render</button></div>}
       {!rendering && (showFrame || showGpu ? frameEmpty : scene?.empty) && <span className="empty-artwork">{containsAutomaton
         ? 'No marks at this generation. Try another generation or lower the cutout threshold.'

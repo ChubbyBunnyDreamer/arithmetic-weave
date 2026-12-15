@@ -15,7 +15,7 @@ export default defineConfig({
     {
       name: 'firefox',
       use: { ...devices['Desktop Firefox'], viewport: { width: 1440, height: 1000 } },
-      grep: /Firefox GPU motion regression/,
+      grep: /Firefox/,
     },
   ],
 });

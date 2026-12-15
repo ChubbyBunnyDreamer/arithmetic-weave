@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ArrowDown, ArrowUp, ChevronDown, ChevronLeft, ChevronRight, Copy, Eye, EyeOff, LockKeyhole, Plus, Sparkles, Trash2, UnlockKeyhole, Waves } from 'lucide-react';
 import { DraftInput, IconButton, Modal, Range, Select, Toggle } from './Controls';
-import { AUTOMATON_RULES, COMBINATIONS, createSource, createTransform, LATTICE_SIZES, parameterRange, SOURCES, title, TRANSFORMS, type Animation, type Relation, type SourceRelation } from '../lib/relations';
+import { AUTOMATON_RULES, COMBINATIONS, createSource, createTransform, LATTICE_SIZES, parameterRange, SOURCES, title, TRANSFORMS, type Relation, type SourceRelation } from '../lib/relations';
 import { uint64 } from '../lib/primes';
 import PrimePicker from './PrimePicker';
 
@@ -26,19 +26,16 @@ export default function RelationEditor({ relations, onChange, notices, begin, en
   const add = (relation: Relation) => { onChange([...relations, relation]); setSelected(relation.id); setPage(Math.floor(relations.length / 12)); setPicker(false); };
   const move = (index: number, direction: number) => { const list = [...relations], next = index + direction; if (next < 0 || next >= list.length) return; [list[index], list[next]] = [list[next], list[index]]; onChange(list); setPage(Math.floor(next / 12)); };
   useEffect(() => { if (page * 12 >= relations.length && page > 0) setPage(Math.max(0, Math.ceil(relations.length / 12) - 1)); }, [page, relations.length]);
-  const param = (r: Relation, key: string, label: string, animate = true) => {
-    const [min, max, step] = parameterRange(r, key), animation = r.animations[key];
-    const updateAnimation = (changes: Partial<Animation>) => patch(r.id, { animations: { ...r.animations, [key]: { ...(animation ?? { enabled: true, amplitude: (max - min) * 0.15, period: 12, phase: 0 }), ...changes } } });
-    return <div className="relation-param" key={key}><div className="animated-slider"><Range label={label} value={(r as unknown as Record<string, number>)[key]} min={min} max={max} step={step} onChange={v => patch(r.id, { [key]: v })} begin={begin} end={end} />{animate && <IconButton label={`Animate ${label}`} active={!!animation?.enabled} onClick={() => updateAnimation({ enabled: !animation?.enabled })}><Waves size={15} /></IconButton>}</div>
-      {animation?.enabled && <details className="animation-settings"><summary>Motion settings <ChevronDown size={12} /></summary><Range label={`${label} amplitude`} value={animation.amplitude} min={0} max={Math.min(360, max - min)} step={step} begin={begin} end={end} onChange={amplitude => updateAnimation({ amplitude })} /><Range label={`${label} period`} value={animation.period} min={0.5} max={120} step={0.5} suffix=" s" begin={begin} end={end} onChange={period => updateAnimation({ period })} /><Range label={`${label} animation phase`} value={animation.phase} min={0} max={1} step={0.01} begin={begin} end={end} onChange={phase => updateAnimation({ phase })} /></details>}
-    </div>;
-  };
+  const param = (r: Relation, key: string, label: string) => {
+    const [min, max, step] = parameterRange(r, key);
+    return <div className="relation-param" key={key}><div className="animated-slider"><Range label={label} value={(r as unknown as Record<string, number>)[key]} min={min} max={max} step={step} onChange={v => patch(r.id, { [key]: v })} begin={begin} end={end} /></div></div>;
+  }
   const firstSource = relations.find(r => r.enabled && r.kind === 'source')?.id;
   return <div className="relation-editor"><p className="relation-intro">Build a recipe, one relation at a time. Each step works on the result above it.</p>
     {relations.length > 12 && <div className="list-pagination"><IconButton label="Previous relations" disabled={!page} onClick={() => setPage(page - 1)}><ChevronLeft size={14} /></IconButton><span>{page * 12 + 1}–{Math.min(relations.length, (page + 1) * 12)} of {relations.length}</span><IconButton label="Next relations" disabled={(page + 1) * 12 >= relations.length} onClick={() => setPage(page + 1)}><ChevronRight size={14} /></IconButton></div>}
     <div className="relation-list">{relations.slice(page * 12, (page + 1) * 12).map((r, localIndex) => {
       const index = page * 12 + localIndex, expanded = selected === r.id;
-      return <div key={r.id} className={`relation-card ${expanded ? 'expanded' : ''} ${r.enabled ? '' : 'disabled-relation'}`} data-relation-id={r.id}>
+      return <div key={r.id} className={`relation-card ${expanded ? 'expanded' : ''} ${r.enabled ? '' : 'disabled-relation'}`} data-relation-id={r.id} data-tutorial-target={localIndex === 0 ? 'relation' : undefined}>
         <div className="relation-card-heading"><button className="relation-heading-button" aria-expanded={expanded} onClick={() => setSelected(expanded ? '' : r.id)}><span className="relation-kind">{r.kind === 'source' ? 'FIELD' : 'MODIFY'}</span><strong>{r.name}</strong><small>{r.kind === 'source' ? `${r.id === firstSource ? 'Base' : title(r.combine)}${['wave', 'noise'].includes(r.source) ? '' : ` · p ${r.prime}`}` : title(r.transform)}</small></button><div><IconButton label={`${r.enabled ? 'Disable' : 'Enable'} relation ${index + 1}`} onClick={() => patch(r.id, { enabled: !r.enabled })}>{r.enabled ? <Eye size={13} /> : <EyeOff size={13} />}</IconButton><IconButton label={`${r.locked ? 'Unlock' : 'Lock'} relation ${index + 1}`} active={r.locked} onClick={() => patch(r.id, { locked: !r.locked })}>{r.locked ? <LockKeyhole size={12} /> : <UnlockKeyhole size={12} />}</IconButton></div></div>
         {expanded && <div className="relation-card-body"><label className="decimal-field"><span>Relation name</span><DraftInput label="Relation name" value={r.name} maxLength={80} onCommit={name => patch(r.id, { name })} /></label>
           {r.kind === 'source' ? <>
@@ -65,7 +62,7 @@ export default function RelationEditor({ relations, onChange, notices, begin, en
               <button onClick={() => patch(r.id, { offset: (BigInt(r.prime) > BigInt(detail) ? BigInt(r.prime) - BigInt(detail) : 0n).toString(), step: '1' })}>Use prime-sized domain</button>}</div>}
           </> : <>
             <Select label="Transform type" value={r.transform} options={TRANSFORMS.map(value => ({ value, label: title(value) }))} onChange={transform => { const fresh = createTransform(transform, r.id); patch(r.id, { ...fresh, enabled: r.enabled, locked: r.locked }); }} />
-            {param(r, 'value', ({ invert: 'Inversion', contrast: 'Field contrast', quantize: 'Levels', threshold: 'Threshold', translate: 'Horizontal shift', rotate: 'Field rotation', scale: 'Field scale', mirror: 'Reflection', repeat: 'Repeats', twist: 'Field twist' })[r.transform], !['quantize', 'repeat', 'mirror'].includes(r.transform))}
+            {param(r, 'value', ({ invert: 'Inversion', contrast: 'Field contrast', quantize: 'Levels', threshold: 'Threshold', translate: 'Horizontal shift', rotate: 'Field rotation', scale: 'Field scale', mirror: 'Reflection', repeat: 'Repeats', twist: 'Field twist' })[r.transform])}
             {r.transform === 'translate' && param(r, 'secondary', 'Vertical shift')}
             {notices[r.id] && <p className="relation-notice">{notices[r.id]}</p>}
           </>}

@@ -4,13 +4,11 @@ import { freshPreset, PRESETS } from '../../src/lib/presets';
 import type { VectorScene } from '../../src/lib/render';
 import type { Page } from '@playwright/test';
 
-async function playAnimation(page: Page) {
+async function enableMeshNetwork(page: Page) {
   const open = page.getByRole('button', { name: 'Open controls', exact: true });
   if (await open.isVisible() && await open.getAttribute('inert') === null) await open.click();
-  await page.getByRole('button', { name: 'Motion', exact: true }).click();
-  await page.locator('.motion-buttons').getByRole('button', { name: 'Play animation', exact: true }).click();
-  const close = page.locator('.close-controls');
-  if (await close.isVisible()) await close.click();
+  await page.getByRole('button', { name: 'Interaction', exact: true }).click();
+  await page.getByLabel('Mesh network').check();
 }
 
 async function disableWebGL(page: Page) {
@@ -21,45 +19,6 @@ async function disableWebGL(page: Page) {
       return Reflect.apply(getContext, this, [type, ...args]);
     };
   });
-}
-
-async function pauseAnimation(page: Page) {
-  const open = page.getByRole('button', { name: 'Open controls', exact: true });
-  if (await open.isVisible() && await open.getAttribute('inert') === null) await open.click();
-  await page.getByRole('button', { name: 'Motion', exact: true }).click();
-  await page.locator('.motion-buttons').getByRole('button', { name: 'Pause', exact: true }).click();
-}
-
-async function canvasPixelStats(page: Page, canvas: ReturnType<Page['locator']>) {
-  const screenshot = (await canvas.screenshot()).toString('base64');
-  return page.evaluate(async base64 => {
-    const image = new Image();
-    image.src = `data:image/png;base64,${base64}`;
-    await image.decode();
-    const output = document.createElement('canvas');
-    output.width = image.width; output.height = image.height;
-    const context = output.getContext('2d')!;
-    context.drawImage(image, 0, 0);
-    const data = context.getImageData(0, 0, image.width, image.height).data;
-    const colors = new Set<string>();
-    let luminanceSum = 0, pixelCount = 0;
-    for (let index = 0; index < data.length; index += 4) {
-      const alpha = data[index + 3];
-      if (alpha === 0) continue;
-      const [red, green, blue] = [data[index], data[index + 1], data[index + 2]];
-      colors.add(`${red},${green},${blue}`);
-      luminanceSum += (red + green + blue) / 3;
-      pixelCount++;
-    }
-    const mean = luminanceSum / Math.max(1, pixelCount);
-    let variance = 0;
-    for (let index = 0; index < data.length; index += 4) {
-      if (data[index + 3] === 0) continue;
-      const luminance = (data[index] + data[index + 1] + data[index + 2]) / 3;
-      variance += (luminance - mean) ** 2;
-    }
-    return { opaquePixels: pixelCount, distinctColors: colors.size, variance: variance / Math.max(1, pixelCount) };
-  }, screenshot);
 }
 
 type PixiSceneEvent = {
@@ -156,7 +115,7 @@ test('idle preview performs no geometry or GPU render work', async ({ page }) =>
   expect(await root.getAttribute('data-idle-geometry-requests')).toBeNull();
   expect(await root.getAttribute('data-idle-draw-requests')).toBeNull();
 });
-test('mesh network drags and clicks the static GPU artwork without rebuilding geometry', async ({ page, isMobile }) => {
+test('mesh network stays invisible and shapes the static GPU artwork without rebuilding geometry', async ({ page, isMobile }) => {
   test.skip(isMobile, 'The desktop test covers precise pointer dragging; mobile uses the same GPU surface.');
   await page.addInitScript(() => {
     const post = Worker.prototype.postMessage;
@@ -173,25 +132,27 @@ test('mesh network drags and clicks the static GPU artwork without rebuilding ge
         }
         document.documentElement.dataset.meshOffset = String(meshOffset);
         document.documentElement.dataset.rippleStrength = String(message.ripple?.strength ?? 0);
-        document.documentElement.dataset.viewPhase = String(message.phase ?? 0);
       }
       return Reflect.apply(post, this, [message, ...args]);
     };
   });
   await page.goto('/');
   await page.locator('.artwork path').first().waitFor();
-  await page.getByRole('button', { name: 'Motion', exact: true }).click();
-  await page.getByLabel('Mesh network').check();
+  await enableMeshNetwork(page);
   const canvas = page.locator('.artwork-gpu');
   await canvas.waitFor({ state: 'visible' });
   await expect(page.locator('.artwork')).toBeHidden();
-  await expect(page.locator('.mesh-node')).toHaveCount(25);
-  await expect(page.locator('.mesh-network-edges line')).toHaveCount(40);
+  await expect(page.locator('.mesh-node')).toHaveCount(0);
+  await expect(page.locator('.mesh-network')).toHaveCount(0);
+  await expect(page.locator('.mesh-network-edges line')).toHaveCount(0);
   await expect(page.locator('.artboard-host > rect')).toHaveCount(0);
   await expect(page.locator('.artwork-gpu')).toHaveCount(1);
+  await expect(page.getByRole('button', { name: /Play animation|Pause|Restart animation/ })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /^Animate / })).toHaveCount(0);
+  await expect(page.getByText('Motion settings')).toHaveCount(0);
 
-  const node = page.locator('.mesh-node').nth(12);
-  const box = (await node.boundingBox())!;
+  const host = page.locator('[data-tutorial-target="canvas"]');
+  const box = (await host.boundingBox())!;
   const before = await canvas.screenshot();
   const geometryBefore = Number(await page.locator('html').getAttribute('data-geometry-requests'));
   const drawBefore = Number(await page.locator('html').getAttribute('data-draw-requests'));
@@ -200,34 +161,38 @@ test('mesh network drags and clicks the static GPU artwork without rebuilding ge
   await page.mouse.move(box.x + box.width / 2 + 52, box.y + box.height / 2 + 27, { steps: 10 });
   await page.mouse.up();
   await expect.poll(async () => Number(await page.locator('html').getAttribute('data-mesh-offset'))).toBeGreaterThan(20);
-  const dragged = await canvas.screenshot();
-  expect(dragged.equals(before)).toBe(false);
-  // Dragging a network point changes only shader uniforms. Neither CPU geometry
-  // generation nor a new GPU mesh draw may run for every pointer-move sample.
+  let dragged!: Buffer;
+  await expect.poll(async () => {
+    dragged = await canvas.screenshot();
+    return dragged.equals(before) ? 0 : 1;
+  }).toBe(1);
+  // Dragging the invisible mesh changes only shader uniforms. Neither CPU
+  // geometry generation nor a new GPU mesh draw may run per pointer-move sample.
   expect(Number(await page.locator('html').getAttribute('data-geometry-requests'))).toBe(geometryBefore);
   expect(Number(await page.locator('html').getAttribute('data-draw-requests'))).toBe(drawBefore);
 
   await page.getByLabel('Mesh network').uncheck();
   await expect.poll(async () => Number(await page.locator('html').getAttribute('data-mesh-offset'))).toBe(0);
-  await expect(page.locator('.mesh-node')).toHaveCount(0);
   await expect(canvas).toBeVisible();
   await expect(page.locator('.artwork')).toBeHidden();
   await page.getByLabel('Mesh network').check();
-  await expect(page.locator('.mesh-node')).toHaveCount(25);
   await expect(canvas).toBeVisible();
 
   await page.mouse.click(box.x + box.width / 2 + 10, box.y + box.height / 2 - 10);
   await expect.poll(async () => Number(await page.locator('html').getAttribute('data-ripple-strength'))).toBeGreaterThan(0);
-  const clicked = await canvas.screenshot();
-  expect(clicked.equals(dragged)).toBe(false);
+  let clicked!: Buffer;
+  await expect.poll(async () => {
+    clicked = await canvas.screenshot();
+    return clicked.equals(dragged) ? 0 : 1;
+  }).toBe(1);
 
-  // Camera changes must move the deformation with the artwork, not blank the
-  // static network surface or duplicate the GPU canvas.
+  // Camera changes move the deformation with the artwork without exposing the
+  // invisible lattice or duplicating the GPU canvas.
   await page.getByRole('button', { name: 'Zoom in', exact: true }).click();
   await page.waitForTimeout(900);
   await expect(canvas).toBeVisible();
   await expect(page.locator('.artwork')).toBeHidden();
-  await expect(page.locator('.mesh-node')).toHaveCount(25);
+  await expect(page.locator('.mesh-node')).toHaveCount(0);
   await expect(page.locator('.artwork-gpu')).toHaveCount(1);
   await expect.poll(async () => Number(await page.locator('html').getAttribute('data-mesh-offset'))).toBeGreaterThan(20);
 
@@ -235,14 +200,6 @@ test('mesh network drags and clicks the static GPU artwork without rebuilding ge
   await expect.poll(async () => Number(await page.locator('html').getAttribute('data-mesh-offset'))).toBe(0);
   await expect(canvas).toBeVisible();
   await expect(page.locator('.artwork')).toBeHidden();
-
-  // The animation path remains available and shares the same GPU surface.
-  await page.locator('.motion-buttons').getByRole('button', { name: 'Play animation', exact: true }).click();
-  await expect(canvas).toBeVisible();
-  await page.waitForTimeout(3200);
-  await expect.poll(async () => Number(await page.locator('html').getAttribute('data-view-phase'))).toBeGreaterThan(0);
-  await expect(page.locator('.artwork')).toBeHidden();
-  await expect(page.locator('.artwork-gpu')).toHaveCount(1);
 });
 
 test('mesh network falls back to the static vector when WebGL is unavailable', async ({ page }) => {
@@ -251,7 +208,7 @@ test('mesh network falls back to the static vector when WebGL is unavailable', a
   await page.locator('.artwork path').first().waitFor();
   const openControls = page.getByRole('button', { name: 'Open controls', exact: true });
   if (await openControls.isVisible()) await openControls.click();
-  await page.getByRole('button', { name: 'Motion', exact: true }).click();
+  await page.getByRole('button', { name: 'Interaction', exact: true }).click();
   await page.getByLabel('Mesh network').check();
   await page.waitForTimeout(500);
   await expect(page.locator('.artwork path').first()).toBeVisible();
@@ -288,7 +245,7 @@ test('uses software WebGL instead of the slow Canvas fallback', async ({ page })
     name: 'software-webgl.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(project)),
   });
   await page.getByLabel('Project name').waitFor();
-  await playAnimation(page);
+  await enableMeshNetwork(page);
   await expect(page.locator('.artwork-gpu')).toBeVisible();
   await expect(page.locator('.artwork-playback')).toBeHidden();
   const root = page.locator('html');
@@ -308,82 +265,6 @@ test('uses software WebGL instead of the slow Canvas fallback', async ({ page })
     return frames;
   });
   expect(fps).toBeGreaterThan(30);
-});
-
-test('renders, animates, and zooms one native PixiJS surface', async ({ page }) => {
-  await page.addInitScript(() => {
-    // Let this test exercise the GPU renderer on Chromium's software WebGL implementation.
-    const getExtension = WebGL2RenderingContext.prototype.getExtension;
-    WebGL2RenderingContext.prototype.getExtension = function (name: string) {
-      return name === 'WEBGL_debug_renderer_info' ? null : Reflect.apply(getExtension, this, [name]);
-    };
-    const post = Worker.prototype.postMessage;
-    Worker.prototype.postMessage = function (message, ...args: any[]) {
-      if (message?.type === 'geometry' || message?.type === 'frame') {
-        const stats = document.documentElement.dataset;
-        const key = message.type === 'geometry' ? 'geometryRequests' : 'bitmapRequests';
-        stats[key] = String(Number(stats[key] ?? 0) + 1);
-      }
-      if (message?.type === 'creation') {
-        document.documentElement.dataset.creationMessages =
-          String(Number(document.documentElement.dataset.creationMessages ?? 0) + 1);
-      }
-      if (message?.type === 'view') {
-        document.documentElement.dataset.viewRequests =
-          String(Number(document.documentElement.dataset.viewRequests ?? 0) + 1);
-      }
-      if (message?.type === 'draw') {
-        document.documentElement.dataset.lastBackgroundIncluded = String(message.includeBackground !== false);
-      }
-      return Reflect.apply(post, this, [message, ...args]);
-    };
-  });
-  await page.addInitScript(() => {
-    // Keep the GPU surface hidden long enough to prove the SVG does not freeze
-    // while the first PixiJS texture and WebGL presentation are warming up.
-    const post = Worker.prototype.postMessage;
-    Worker.prototype.postMessage = function (message: any, ...args: any[]) {
-      if (message?.type === 'draw') {
-        window.setTimeout(() => Reflect.apply(post, this, [message, ...args]), 800);
-        return;
-      }
-      return Reflect.apply(post, this, [message, ...args]);
-    };
-  });
-  const project = freshPreset();
-  project.name = 'GPU playback';
-  project.layers = project.layers.map(layer => ({ ...layer, detail: 32 }));
-  await page.goto('/');
-  await page.getByLabel('Open project file').setInputFiles({
-    name: 'gpu.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(project)),
-  });
-  await expect(page.getByLabel('Project name')).toHaveValue(project.name);
-  const canvas = page.locator('.artwork-gpu');
-  const root = page.locator('html');
-  await expect(page.locator('.artwork path').first()).toBeAttached();
-  for (let i = 0; i < 8; i++) await page.getByRole('button', { name: 'Zoom in', exact: true }).click();
-  await expect(page.getByRole('button', { name: '400%', exact: true })).toBeVisible();
-  const first = Number(await root.getAttribute('data-geometry-requests'));
-  await playAnimation(page);
-  await expect(canvas).toBeHidden();
-  await expect.poll(async () => Number(await root.getAttribute('data-geometry-requests'))).toBeGreaterThan(first);
-  await page.waitForTimeout(500);
-  expect(Number(await root.getAttribute('data-geometry-requests'))).toBeGreaterThan(first);
-  await expect(canvas).toBeVisible();
-  const creationMessages = Number(await root.getAttribute('data-creation-messages'));
-  await page.waitForTimeout(500);
-  await pauseAnimation(page);
-  await expect(canvas).toBeVisible();
-  const updatedCreationMessages = Number(await root.getAttribute('data-creation-messages'));
-  expect(updatedCreationMessages).toBeGreaterThan(creationMessages);
-  expect(updatedCreationMessages).toBeLessThanOrEqual(creationMessages + 60);
-  expect(await root.getAttribute('data-bitmap-requests')).toBeNull();
-  await expect(root).toHaveAttribute('data-last-background-included', 'true');
-  await expect.poll(() => canvas.evaluate((surface: HTMLCanvasElement) => {
-    // MSAA is combined with at least 2x supersampling on one-DPR displays.
-    return surface.width >= Math.round(surface.clientWidth * 2)
-      && surface.height >= Math.round(surface.clientHeight * 2);
-  })).toBe(true);
 });
 
 test('zooms at the wheel pointer and keeps zoom within the toolbar limits', async ({ page, isMobile }) => {
@@ -720,282 +601,11 @@ test('renders without worker support and keeps one slider gesture as one undo st
   await expect(slider).toHaveValue('0.9');
 });
 
-test('restores the recorded playhead when undoing an edit after animation', async ({ page }) => {
-  await page.goto('/');
-  const open = page.getByRole('button', { name: 'Open controls', exact: true });
-  if (await open.isVisible() && await open.getAttribute('inert') === null) await open.click();
-  await page.getByRole('button', { name: 'Motion', exact: true }).click();
-  await page.locator('.motion-buttons').getByRole('button', { name: 'Play animation', exact: true }).click();
-  await expect(page.locator('.motion-time output')).not.toHaveText('00:00.0');
-  await page.getByRole('button', { name: 'Design', exact: true }).click();
-  await page.getByRole('button', { name: '7', exact: true }).click();
-  const close = page.locator('.close-controls'); if (await close.isVisible()) await close.click();
-  await page.getByRole('button', { name: 'Undo', exact: true }).click();
-  if (await open.isVisible() && await open.getAttribute('inert') === null) await open.click();
-  await page.getByRole('button', { name: 'Motion', exact: true }).click();
-  await expect(page.locator('.motion-time output')).toHaveText('00:00.0');
-});
-
-test('motion replay rebuilds the current composition without a generate button', async ({ page, isMobile }) => {
-  await page.goto('/');
-  const path = page.locator('.artwork path').first();
-  await expect(path).toBeVisible();
-  const original = await path.getAttribute('d');
-  await playAnimation(page);
-  const canvas = page.locator('.artwork-gpu');
-  await expect(canvas).toBeVisible();
-  await expect(page.locator('.artwork')).toBeHidden();
-  if (isMobile) await page.getByRole('button', { name: 'Open controls', exact: true }).click();
-  await page.getByRole('button', { name: 'Restart animation', exact: true }).click();
-  await expect(canvas).toBeVisible();
-  await expect(page.locator('.artwork')).toBeHidden();
-  await expect.poll(() => path.getAttribute('d')).toBe(original!);
-  await expect(page.getByRole('button', { name: 'Generate image', exact: true })).toHaveCount(0);
-});
-
-test('motion replay clears and redraws the actual GPU scene', async ({ page, isMobile }) => {
-  await instrumentPixiSceneState(page);
-  await page.goto('/');
-  await page.locator('.artwork path').first().waitFor();
-  await playAnimation(page);
-  const canvas = page.locator('.artwork-gpu');
-  await canvas.waitFor({ state: 'visible' });
-  await expect.poll(async () => (await readSceneEvents(page)).filter(event =>
-    event.command === 'draw' && event.meshCount === 2).length).toBeGreaterThan(0);
-  if (isMobile) await page.getByRole('button', { name: 'Open controls', exact: true }).click();
-  await page.getByRole('button', { name: 'Restart animation', exact: true }).click();
-  await expect.poll(async () => (await readSceneEvents(page)).filter(event =>
-    event.command === 'clear' && event.meshCount === 0).length).toBe(1);
-  const cleared = (await readSceneEvents(page)).find(event =>
-    event.command === 'clear' && event.meshCount === 0)!;
-  expectStaticBackground(cleared, true);
-  await expect.poll(async () => (await readSceneEvents(page)).filter(event =>
-    event.command === 'draw' && event.meshCount === 2).length).toBeGreaterThan(1);
-  const draw = (await readSceneEvents(page)).filter(event =>
-    event.command === 'draw' && event.meshCount === 2).at(-1)!;
-  expectCompleteMeshes(draw, ['verdant-a', 'verdant-b']);
-});
-
-test('hides every artwork surface when all layers are disabled during playback', async ({ page, isMobile }) => {
-  await instrumentPixiSceneState(page);
-  await page.goto('/');
-  await page.locator('.artwork path').first().waitFor();
-  await playAnimation(page);
-  const canvas = page.locator('.artwork-gpu');
-  await canvas.waitFor({ state: 'visible' });
-  await expect.poll(async () => (await readSceneEvents(page)).filter(event =>
-    event.command === 'draw' && event.meshCount === 2).length).toBeGreaterThan(0);
-  if (isMobile) await page.getByRole('button', { name: 'Open controls', exact: true }).click();
-  await page.getByRole('button', { name: 'Design', exact: true }).click();
-  for (const row of await page.locator('.layer-row').all()) {
-    await row.locator('button[aria-label^="Hide layer"]').click();
-  }
-  await expect(canvas).toBeHidden();
-  await expect(page.locator('.artwork path')).toHaveCount(0);
-  await expect.poll(async () => (await readSceneEvents(page)).filter(event =>
-    event.command === 'clear' && event.meshCount === 0).length).toBeGreaterThan(0);
-  await page.getByRole('button', { name: 'Motion', exact: true }).click();
-  const state = await page.evaluate(() => ({
-    vectorDisplay: getComputedStyle(document.querySelector('.artwork')!).display,
-    snapshotHidden: (document.querySelector('.artwork-snapshot') as HTMLCanvasElement)!.hidden,
-    rasterHidden: (document.querySelector('.artwork-playback') as HTMLCanvasElement | null)?.hidden ?? true,
-    stageBackground: getComputedStyle(document.querySelector('.stage')!).backgroundColor,
-    playDisabled: document.querySelector<HTMLButtonElement>('.motion-buttons .primary')!.disabled,
-    restartDisabled: document.querySelector<HTMLButtonElement>('.motion-buttons .icon-button')!.disabled,
-  }));
-  expect(state).toEqual({
-    vectorDisplay: 'none',
-    snapshotHidden: true,
-    rasterHidden: true,
-    stageBackground: 'rgb(17, 27, 27)',
-    playDisabled: true,
-    restartDisabled: true,
-  });
-});
-
-test('ignores legacy rotation during build-then-breathe playback', async ({ page }) => {
-  await page.addInitScript(() => {
-    const getExtension = WebGL2RenderingContext.prototype.getExtension;
-    WebGL2RenderingContext.prototype.getExtension = function (name: string) {
-      return name === 'WEBGL_debug_renderer_info' ? null : Reflect.apply(getExtension, this, [name]);
-    };
-    const post = Worker.prototype.postMessage;
-    Worker.prototype.postMessage = function (message, ...args: any[]) {
-      if (message?.type === 'view') {
-        document.documentElement.dataset.lastViewRotation = String(message.rotation);
-        document.documentElement.dataset.lastViewBreath = String(message.twist);
-        document.documentElement.dataset.lastViewPhase = String(message.phase);
-        document.documentElement.dataset.lastRippleStrength = String(message.ripple?.strength ?? 0);
-        document.documentElement.dataset.lastRippleAge = String(message.ripple?.age ?? 0);
-        document.documentElement.dataset.lastRippleX = String(message.ripple?.x ?? -1);
-      }
-      if (message?.type === 'draw') {
-        document.documentElement.dataset.lastDrawRotation = String(message.rotation);
-        document.documentElement.dataset.lastDrawBreath = String(message.twist);
-        let jointMax = 0, jointDirectionsFinite = true;
-        for (const layer of message.scene?.layers ?? []) {
-          for (const weight of layer.mesh.jointWeights) jointMax = Math.max(jointMax, weight);
-          for (const direction of layer.mesh.jointDirections) if (!Number.isFinite(direction)) jointDirectionsFinite = false;
-        }
-        document.documentElement.dataset.maxJointWeight = String(jointMax);
-        document.documentElement.dataset.jointDirectionsFinite = String(jointDirectionsFinite);
-      }
-      return Reflect.apply(post, this, [message, ...args]);
-    };
-  });
-  const project = freshPreset();
-  project.motion.rotate = true;
-  project.motion.twist = false;
-  await page.goto('/');
-  await page.getByLabel('Open project file').setInputFiles({
-    name: 'legacy-rotation.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(project)),
-  });
-  await expect(page.getByLabel('Project name')).toHaveValue(project.name);
-  await playAnimation(page);
-  const canvas = page.locator('.artwork-gpu');
-  await canvas.waitFor({ state: 'visible' });
-  await expect(page.locator('html')).toHaveAttribute('data-last-draw-rotation', '0');
-  await expect(Number(await page.locator('html').getAttribute('data-max-joint-weight'))).toBeGreaterThan(0);
-  await expect(page.locator('html')).toHaveAttribute('data-joint-directions-finite', 'true');
-  await page.waitForTimeout(3000);
-  await expect(page.locator('html')).toHaveAttribute('data-last-view-rotation', '0');
-  await expect(Number(await page.locator('html').getAttribute('data-last-view-breath'))).toBeGreaterThan(0);
-  await expect(canvas).toHaveCSS('transform', 'none');
-  const density = await canvas.evaluate((surface: HTMLCanvasElement) => surface.width / surface.clientWidth);
-  expect(density).toBeGreaterThanOrEqual(2);
-
-  // Breathing must be a continuous traveling wave, not a sudden global bright
-  // state. Sample two phases while the artwork is at its default 100% zoom.
-  const phaseBefore = Number(await page.locator('html').getAttribute('data-last-view-phase'));
-  const waveBefore = await canvas.screenshot();
-  await page.waitForTimeout(300);
-  const phaseAfter = Number(await page.locator('html').getAttribute('data-last-view-phase'));
-  const waveAfter = await canvas.screenshot();
-  expect(phaseAfter).toBeGreaterThan(phaseBefore);
-  expect(waveAfter.equals(waveBefore)).toBe(false);
-  for (const stats of [await canvasPixelStats(page, canvas), await canvasPixelStats(page, canvas)]) {
-    expect(stats.distinctColors).toBeGreaterThan(10);
-    expect(stats.variance).toBeGreaterThan(1);
-  }
-
-  // A click creates a local shader ripple in the same joint deformation path.
-  const canvasBox = (await canvas.boundingBox())!;
-  const clickX = canvasBox.x + canvasBox.width / 2;
-  const clickY = canvasBox.y + canvasBox.height / 2;
-  await page.mouse.click(clickX, clickY);
-  await expect.poll(async () => Number(await page.locator('html').getAttribute('data-last-ripple-strength')))
-    .toBeGreaterThan(0);
-  const rippleX = Number(await page.locator('html').getAttribute('data-last-ripple-x'));
-  expect(rippleX).toBeGreaterThanOrEqual(canvasBox.x - 1);
-  expect(rippleX).toBeLessThanOrEqual(canvasBox.x + canvasBox.width + 1);
-  const clicked = await canvas.screenshot();
-  expect(clicked.equals(waveAfter)).toBe(false);
-
-  // Paused artwork remains click-responsive without rebuilding geometry.
-  await pauseAnimation(page);
-  await expect(canvas).toBeVisible();
-  await page.mouse.click(clickX, clickY);
-  await expect.poll(async () => Number(await page.locator('html').getAttribute('data-last-ripple-strength')))
-    .toBeGreaterThan(0);
-  await page.waitForTimeout(250);
-  expect(Number(await page.locator('html').getAttribute('data-last-ripple-age'))).toBeGreaterThan(0);
-});
-
-test('motion replay uses a smooth GPU creation reveal without dropping detail', async ({ page, isMobile }) => {
-  await page.addInitScript(() => {
-    const getExtension = WebGL2RenderingContext.prototype.getExtension;
-    WebGL2RenderingContext.prototype.getExtension = function (name: string) {
-      return name === 'WEBGL_debug_renderer_info' ? null : Reflect.apply(getExtension, this, [name]);
-    };
-    const post = Worker.prototype.postMessage;
-    Worker.prototype.postMessage = function (message, ...args: any[]) {
-      if (message?.type === 'creation') document.documentElement.dataset.creationMessages =
-        String(Number(document.documentElement.dataset.creationMessages ?? 0) + 1);
-      return Reflect.apply(post, this, [message, ...args]);
-    };
-  });
-  await page.goto('/');
-  const paths = page.locator('.artwork path'), vector = page.locator('.artwork');
-  await expect(paths.first()).toBeVisible();
-  const detailCount = await paths.count();
-  await playAnimation(page);
-  const canvas = page.locator('.artwork-gpu');
-  await expect(canvas).toBeVisible();
-  await expect(vector).toBeHidden();
-  const creationMessages = Number(await page.locator('html').getAttribute('data-creation-messages'));
-  if (isMobile) await page.getByRole('button', { name: 'Open controls', exact: true }).click();
-  await page.getByRole('button', { name: 'Restart animation', exact: true }).click();
-  await expect(canvas).toBeVisible();
-  await expect(vector).toBeHidden();
-  await expect.poll(async () => Number(await page.locator('html').getAttribute('data-creation-messages')))
-    .toBeGreaterThan(creationMessages);
-  await page.waitForTimeout(1800);
-  await expect(canvas).toBeVisible();
-  await expect(vector).toBeHidden();
-  expect(await paths.count()).toBe(detailCount);
-});
-
-test('hides stale GPU artwork while switching presets during motion playback', async ({ page, isMobile }) => {
-  test.skip(isMobile, 'The mobile transition is covered by the desktop GPU path.');
-  await instrumentPixiSceneState(page);
-  await page.goto('/');
-  await page.locator('.artwork path').first().waitFor();
-  await playAnimation(page);
-  const canvas = page.locator('.artwork-gpu');
-  await canvas.waitFor({ state: 'visible' });
-  await expect.poll(async () => (await readSceneEvents(page)).filter(event =>
-    event.command === 'draw' && event.layerIds.join(',') === 'verdant-a,verdant-b').length).toBeGreaterThan(0);
-
-  await page.getByRole('button', { name: 'Load Solar bloom preset', exact: true }).click();
-  await expect(page.getByLabel('Project name')).toHaveValue('Solar bloom');
-  await expect(canvas).toBeHidden();
-  await expect(page.locator('.artwork path')).toHaveCount(0);
-  await expect.poll(async () => (await readSceneEvents(page)).filter(event =>
-    event.command === 'clear' && event.meshCount === 0).length).toBe(1);
-  const cleared = (await readSceneEvents(page)).find(event =>
-    event.command === 'clear' && event.meshCount === 0)!;
-  expectStaticBackground(cleared, true);
-  expect(cleared.layerIds).toEqual([]);
-  expect(cleared.meshes).toEqual([]);
-  await expect.poll(async () => (await readSceneEvents(page)).filter(event =>
-    event.command === 'draw' && event.layerIds.join(',') === 'solar-a,solar-b').length).toBeGreaterThan(0);
-  expectCompleteMeshes((await readSceneEvents(page)).find(event =>
-    event.command === 'draw' && event.layerIds.join(',') === 'solar-a,solar-b')!, ['solar-a', 'solar-b']);
-  await expect(canvas).toBeVisible();
-
-  // Speed 30 for seven seconds reaches the same breathing phase as speed 5 for
-  // 42 seconds, covering the reported long-animation case without a slow test.
-  await page.getByRole('slider', { name: 'Motion speed', exact: true }).evaluate((element: HTMLInputElement, value: string) => {
-    element.value = value;
-    element.dispatchEvent(new Event('input', { bubbles: true }));
-    element.dispatchEvent(new Event('change', { bubbles: true }));
-  }, '30');
-  await page.locator('.motion-buttons').getByRole('button', { name: 'Play animation', exact: true }).click();
-  await page.waitForTimeout(7000);
-  expect((await readSceneEvents(page)).filter(event =>
-    event.command === 'draw' && event.layerIds.join(',') === 'solar-a,solar-b').length).toBeGreaterThan(0);
-  expect((await readSceneEvents(page)).filter(event =>
-    event.command === 'draw' && event.backgroundPose.rotation === 0 && event.backgroundPose.twist === 0).length)
-    .toBeGreaterThan(0);
-  await expect(canvas).toBeVisible();
-
-  await page.locator('.motion-buttons').getByRole('button', { name: 'Pause', exact: true }).click();
-  await page.waitForTimeout(500);
-  await page.getByRole('button', { name: 'Load Orchid nocturne preset', exact: true }).click();
-  await expect.poll(async () => (await readSceneEvents(page)).filter(event =>
-    event.command === 'clear' && event.meshCount === 0).length).toBe(2);
-  await expect.poll(async () => (await readSceneEvents(page)).filter(event =>
-    event.command === 'draw' && event.layerIds.join(',') === 'nocturne-a,nocturne-b').length).toBeGreaterThan(0);
-  expectCompleteMeshes((await readSceneEvents(page)).find(event =>
-    event.command === 'draw' && event.layerIds.join(',') === 'nocturne-a,nocturne-b')!, ['nocturne-a', 'nocturne-b']);
-  await expect(canvas).toBeVisible();
-});
-
 test('imports a project through a verified GPU clear and redraw', async ({ page }) => {
   await instrumentPixiSceneState(page);
   await page.goto('/');
   await page.locator('.artwork path').first().waitFor();
-  await playAnimation(page);
+  await enableMeshNetwork(page);
   await page.locator('.artwork-gpu').waitFor({ state: 'visible' });
   await expect.poll(async () => (await readSceneEvents(page)).filter(event =>
     event.command === 'draw' && event.layerIds.join(',') === 'verdant-a,verdant-b').length).toBeGreaterThan(0);
@@ -1039,7 +649,7 @@ test('draws and verifies every preset mesh in the GPU worker', async ({ page }) 
   for (const preset of PRESETS) {
     await page.getByRole('button', { name: `Load ${preset.project.name} preset`, exact: true }).click();
     await expect(page.getByLabel('Project name')).toHaveValue(preset.project.name);
-    await playAnimation(page);
+    await enableMeshNetwork(page);
     await canvas.waitFor({ state: 'visible' });
     const expectedIds = preset.project.layers.map(layer => layer.id);
     await expect.poll(async () => (await readSceneEvents(page)).filter(event =>
@@ -1050,13 +660,17 @@ test('draws and verifies every preset mesh in the GPU worker', async ({ page }) 
     const draw = (await readSceneEvents(page)).find(event =>
       event.command === 'draw' && event.layerIds.join(',') === expectedIds.join(','))!;
     expectCompleteMeshes(draw, expectedIds);
+    // Mobile controls remain open after enabling the mesh. Close them before
+    // the next preset so the preset strip is not inert.
+    const close = page.locator('.close-controls');
+    if (await close.isVisible()) await close.click();
   }
 });
 
 test('keeps the GPU canvas free of interfering DOM overlays', async ({ page }) => {
   await page.goto('/');
   await page.locator('.artwork path').first().waitFor();
-  await playAnimation(page);
+  await enableMeshNetwork(page);
   const canvas = page.locator('.artwork-gpu');
   await canvas.waitFor({ state: 'visible' });
   const state = await page.evaluate(() => {
@@ -1070,7 +684,14 @@ test('keeps the GPU canvas free of interfering DOM overlays', async ({ page }) =
     // Search the complete document, not only the vector tree. Icon glyphs may
     // use tiny <rect> elements, but none of them may touch the artwork canvas.
     const interferingRects = [...document.querySelectorAll('rect')]
-      .filter(rect => overlaps(rect.getBoundingClientRect(), canvasBounds))
+      .filter(rect => {
+        const bounds = rect.getBoundingClientRect();
+        if (!overlaps(bounds, canvasBounds)) return false;
+        const center = document.elementFromPoint(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2);
+        // A decorative icon may overlap the canvas bounds while remaining
+        // underneath it. Only a rect that receives the hit is an overlay.
+        return center === rect;
+      })
       .map(rect => rect.outerHTML.slice(0, 160));
     // A single center hit test can miss an edge overlay. Sample an inset grid
     // including corners and edges, away from the intentionally visible toolbar.
@@ -1110,152 +731,6 @@ test('keeps the GPU canvas free of interfering DOM overlays', async ({ page }) =
     vectorDisplay: 'none',
     sameBounds: true,
   });
-});
-
-test('keeps a static opaque GPU background during long motion', async ({ page }) => {
-  await page.goto('/');
-  await page.locator('.artwork path').first().waitFor();
-  const openControls = page.getByRole('button', { name: 'Open controls', exact: true });
-  if (await openControls.isVisible() && await openControls.getAttribute('inert') === null) await openControls.click();
-  await page.addStyleTag({ content: '.stage{background:#ff00ff !important}' });
-  await page.getByRole('button', { name: 'Motion', exact: true }).click();
-  await page.getByRole('slider', { name: 'Motion speed', exact: true }).evaluate((element: HTMLInputElement, value: string) => {
-    element.value = value;
-    element.dispatchEvent(new Event('input', { bubbles: true }));
-    element.dispatchEvent(new Event('change', { bubbles: true }));
-  }, '30');
-  await page.locator('.motion-buttons').getByRole('button', { name: 'Play animation', exact: true }).click();
-  const canvas = page.locator('.artwork-gpu');
-  await canvas.waitFor({ state: 'visible' });
-  await page.waitForTimeout(7000);
-  const screenshot = (await canvas.screenshot()).toString('base64');
-  const samples = await page.evaluate(async base64 => {
-    const image = new Image();
-    image.src = `data:image/png;base64,${base64}`;
-    await image.decode();
-    const output = document.createElement('canvas');
-    output.width = image.width; output.height = image.height;
-    const context = output.getContext('2d')!;
-    context.drawImage(image, 0, 0);
-    const host = document.querySelector('.artboard-host')!.getBoundingClientRect();
-    const side = Math.min(host.width - 32, host.height - 28);
-    const left = (host.width - side) / 2, top = (host.height - side) / 2;
-    const scale = image.width / host.width;
-    const points = [
-      [left + side * 0.08, top + side * 0.08],
-      [left + side * 0.5, top + side * 0.08],
-      [left + side * 0.92, top + side * 0.08],
-      [left + side * 0.08, top + side * 0.5],
-      [left + side * 0.92, top + side * 0.5],
-      [left + side * 0.08, top + side * 0.92],
-      [left + side * 0.5, top + side * 0.92],
-      [left + side * 0.92, top + side * 0.92],
-    ];
-    return points.map(([x, y]) => Array.from(context.getImageData(
-      Math.round(x * scale), Math.round(y * scale), 1, 1,
-    ).data));
-  }, screenshot);
-  expect(samples.length).toBe(8);
-  for (const [red, green, blue, alpha] of samples) {
-    expect(alpha).toBe(255);
-    expect(Math.abs(red - 255) + Math.abs(green - 0) + Math.abs(blue - 255)).toBeGreaterThan(24);
-  }
-});
-
-test('pans an in-flight animation at 400% and discards obsolete frames on zoom and pause', async ({ page }) => {
-  await page.addInitScript(() => {
-    const getContext = HTMLCanvasElement.prototype.getContext;
-    HTMLCanvasElement.prototype.getContext = function (type, ...args) {
-      if (type === 'webgl2') return null;
-      return Reflect.apply(getContext, this, [type, ...args]);
-    };
-  });
-  await page.addInitScript(() => {
-    const NativeWorker = window.Worker;
-    window.Worker = class extends NativeWorker {
-      constructor(...args: ConstructorParameters<typeof Worker>) {
-        super(...args);
-        this.addEventListener('message', event => {
-          const root = document.documentElement, bitmap: ImageBitmap | undefined = event.data.frame?.bitmap;
-          if (root.dataset.holdFrame !== 'yes' || !bitmap) return;
-          event.stopImmediatePropagation();
-          root.dataset.holdFrame = 'held';
-          root.addEventListener('release-frame', () => {
-            this.dispatchEvent(new MessageEvent('message', { data: event.data }));
-            root.dataset.lateBitmapClosed = String(bitmap.width === 0);
-          }, { once: true });
-        });
-      }
-      postMessage(message: any, ...args: any[]) {
-        const { dataset } = document.documentElement;
-        if (message?.type === 'cancel') {
-          dataset.frameCancels = String(Number(dataset.frameCancels ?? 0) + 1);
-        } else if (message?.type === 'frame') {
-          dataset.previousFrameTime = dataset.requestedFrameTime;
-          dataset.requestedFrameTime = String(message.time);
-        } else if (message?.type === 'preview' && dataset.holdFrame === 'held') {
-          dataset.pausedPreviewTime = String(message.time);
-        }
-        return Reflect.apply(NativeWorker.prototype.postMessage, this, [message, ...args]);
-      }
-    };
-  });
-  await page.goto('/');
-  const paths = page.locator('.artwork path');
-  await expect(paths.first()).toBeVisible();
-  const curveCount = () => paths.evaluateAll(nodes => nodes.reduce((sum, node) =>
-    sum + (node.getAttribute('d')?.match(/C/g)?.length ?? 0), 0));
-  const fullCurves = await curveCount();
-  const canvas = page.locator('.artwork-playback');
-  await playAnimation(page);
-  await expect(canvas).toBeVisible();
-  await expect(paths.first()).toBeHidden();
-  const root = page.locator('html');
-  const hold = async () => {
-    await root.evaluate(el => { delete el.dataset.lateBitmapClosed; el.dataset.holdFrame = 'yes'; });
-    await expect(root).toHaveAttribute('data-hold-frame', 'held');
-  };
-  const release = async () => {
-    await root.dispatchEvent('release-frame');
-    await expect(root).toHaveAttribute('data-late-bitmap-closed', 'true');
-  };
-  await hold();
-  await page.getByRole('button', { name: 'Zoom in', exact: true }).click();
-  await expect(page.getByRole('button', { name: '120%', exact: true })).toBeVisible();
-  await release();
-  await expect(canvas).toBeVisible();
-
-  for (let i = 0; i < 7; i++) await page.getByRole('button', { name: 'Zoom in', exact: true }).click();
-  await expect(page.getByRole('button', { name: '400%', exact: true })).toBeVisible();
-  const host = page.locator('.artboard-host');
-  await expect.poll(() => canvas.evaluate(element => element.getBoundingClientRect().width - element.parentElement!.clientWidth)).toBeCloseTo(64);
-  await hold();
-  const cancels = await root.getAttribute('data-frame-cancels');
-  const left = (await canvas.boundingBox())!.x;
-  const area = (await host.boundingBox())!, x = area.x + area.width / 2, y = area.y + area.height / 2;
-  await page.mouse.move(x, y);
-  await page.mouse.down();
-  await page.mouse.move(x + 16, y, { steps: 4 });
-  await page.mouse.up();
-  await expect.poll(async () => (await canvas.boundingBox())!.x - left).toBeCloseTo(16);
-  await expect(root).toHaveAttribute('data-frame-cancels', cancels!);
-  await root.dispatchEvent('release-frame');
-  await expect(root).toHaveAttribute('data-late-bitmap-closed', 'false');
-
-  await hold();
-  const displayedTime = await root.getAttribute('data-previous-frame-time');
-  await pauseAnimation(page);
-  await expect(canvas).toBeHidden();
-  await expect(paths.first()).toBeVisible();
-  expect(Number(displayedTime)).toBeGreaterThan(0);
-  // The held frame has not been delivered to the app yet, so pausing must use
-  // the last safely delivered playhead rather than the obsolete held request.
-  const pausedPreviewTime = Number(await root.getAttribute('data-paused-preview-time'));
-  expect(pausedPreviewTime).toBeGreaterThan(0);
-  expect(pausedPreviewTime).toBeLessThanOrEqual(Number(displayedTime));
-  expect(await curveCount()).toBe(fullCurves);
-  await release();
-  await expect(canvas).toBeHidden();
 });
 
 test('culls offscreen preview strokes within raster antialiasing tolerance', async ({ page, isMobile }) => {
@@ -1325,302 +800,4 @@ test('culls offscreen preview strokes within raster antialiasing tolerance', asy
   expect(result.changedChannels).toBeLessThan(320 * 240 * 4 * 0.001);
   expect(result.maxDifference).toBeLessThanOrEqual(8);
   expect(result.meanStillDifference).toBeLessThan(1);
-});
-
-test('uses latest-wins GPU geometry at a capped playback rate', async ({ page, isMobile }) => {
-  test.skip(isMobile, 'The GPU playback benchmark is covered on desktop.');
-  await page.addInitScript(() => {
-    const getExtension = WebGL2RenderingContext.prototype.getExtension;
-    WebGL2RenderingContext.prototype.getExtension = function (name: string) {
-      return name === 'WEBGL_debug_renderer_info' ? null : Reflect.apply(getExtension, this, [name]);
-    };
-  });
-  await page.addInitScript(() => {
-    let onDisplayTick = false;
-    const request = window.requestAnimationFrame.bind(window);
-    window.requestAnimationFrame = callback => request(timestamp => {
-      onDisplayTick = true;
-      try { callback(timestamp); } finally { onDisplayTick = false; }
-    });
-    const NativeWorker = window.Worker;
-    window.Worker = class extends NativeWorker {
-      readonly #types = new Map<number, string>();
-      set onmessage(handler: (event: MessageEvent) => void) {
-        super.onmessage = event => {
-          const type = this.#types.get(event.data?.id);
-          const stats = document.documentElement.dataset;
-          if (type === 'draw') stats.drawPresented = String(performance.now());
-          if (type === 'geometry' && stats.drawPresented) {
-            stats.nextFrameDelay = String(performance.now() - Number(stats.drawPresented));
-          }
-          handler(event);
-        };
-      }
-      postMessage(message: any, ...args: any[]) {
-        if (message?.id) this.#types.set(message.id, message.type);
-        if (message?.type === 'geometry') {
-          const stats = document.documentElement.dataset;
-          const count = Number(stats.rasterRequests ?? 0) + 1;
-          stats.rasterRequests = String(count);
-          if (!onDisplayTick && count > 1) stats.unsyncedRequest = 'true';
-        }
-        return Reflect.apply(NativeWorker.prototype.postMessage, this, [message, ...args]);
-      }
-    };
-  });
-  await page.goto('/');
-  const project = freshPreset();
-  project.layers[0].relations = [{
-    ...createSource('wave', 'animated-wave'),
-    animations: { phase: { enabled: true, amplitude: 0.5, period: 4, phase: 0 } },
-  }];
-  for (const layer of project.layers) layer.detail = 32;
-  await page.getByLabel('Open project file').setInputFiles({
-    name: 'playback.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(project)),
-  });
-  await page.locator('.artwork path').first().waitFor();
-  for (let i = 0; i < 8; i++) await page.getByRole('button', { name: 'Zoom in', exact: true }).click();
-  await expect(page.getByRole('button', { name: '400%', exact: true })).toBeVisible();
-  await playAnimation(page);
-  const root = page.locator('html');
-  await expect.poll(async () => Number(await root.getAttribute('data-raster-requests'))).toBeGreaterThan(0);
-  const first = Number(await root.getAttribute('data-raster-requests'));
-  await page.waitForTimeout(1000);
-  const requests = Number(await root.getAttribute('data-raster-requests')) - first;
-  expect(requests).toBeGreaterThan(0);
-  expect(requests).toBeLessThanOrEqual(65);
-  await expect(page.locator('.artwork-gpu')).toBeVisible();
-});
-
-test('keeps animated GPU artwork visible through zoom changes and restart', async ({ page, isMobile }) => {
-  test.skip(isMobile, 'The rapid toolbar sequence is a desktop regression test; touch zoom is covered separately.');
-  await instrumentPixiSceneState(page);
-  await page.addInitScript(() => {
-    const getExtension = WebGL2RenderingContext.prototype.getExtension;
-    WebGL2RenderingContext.prototype.getExtension = function (name: string) {
-      return name === 'WEBGL_debug_renderer_info' ? null : Reflect.apply(getExtension, this, [name]);
-    };
-    const post = Worker.prototype.postMessage;
-    Worker.prototype.postMessage = function (message: any, ...args: any[]) {
-      if (message?.type === 'view') document.documentElement.dataset.viewRequests =
-        String(Number(document.documentElement.dataset.viewRequests ?? 0) + 1);
-      if (message?.type === 'geometry') document.documentElement.dataset.geometryRequests =
-        String(Number(document.documentElement.dataset.geometryRequests ?? 0) + 1);
-      return Reflect.apply(post, this, [message, ...args]);
-    };
-  });
-  const project = freshPreset(PRESETS.findIndex(preset => preset.id === 'solar'));
-  project.name = 'GPU zoom restart';
-  await page.goto('/');
-  await page.getByLabel('Open project file').setInputFiles({
-    name: 'gpu-zoom-restart.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(project)),
-  });
-  await expect(page.getByLabel('Project name')).toHaveValue(project.name);
-  await playAnimation(page);
-  const canvas = page.locator('.artwork-gpu');
-  await canvas.waitFor({ state: 'visible' });
-  await page.waitForTimeout(500);
-  const root = page.locator('html');
-  const initialGeometry = Number(await root.getAttribute('data-geometry-requests'));
-  const initialViews = Number(await root.getAttribute('data-view-requests'));
-  const immediateState = async (label: string) => {
-    await page.evaluate(() => new Promise(requestAnimationFrame));
-    const state = await page.evaluate(() => {
-      const surface = document.querySelector('.artwork-gpu') as HTMLCanvasElement;
-      return {
-        hidden: surface.hidden,
-        transform: surface.style.transform,
-        gpuCanvasCount: document.querySelectorAll('.artwork-gpu').length,
-        vectorDisplay: getComputedStyle(document.querySelector('.artwork')!).display,
-        rasterDisplay: (document.querySelector('.artwork-playback') as HTMLCanvasElement | null)?.hidden ?? true,
-      };
-    });
-    expect(state).toEqual({ hidden: false, transform: '', gpuCanvasCount: 1, vectorDisplay: 'none', rasterDisplay: true });
-    const pixels = await canvasPixelStats(page, canvas);
-    expect(pixels.opaquePixels, `${label}: opaque pixels`).toBeGreaterThan(0);
-    expect(pixels.distinctColors, `${label}: distinct colors`).toBeGreaterThan(10);
-    expect(pixels.variance, `${label}: pixel variance`).toBeGreaterThan(1);
-    return pixels;
-  };
-
-  for (let index = 0; index < 8; index++) await page.getByRole('button', { name: 'Zoom in', exact: true }).click();
-  const zoomedIn = await immediateState('zoom in');
-  expect(zoomedIn.variance).toBeGreaterThan(10);
-  for (let index = 0; index < 8; index++) await page.getByRole('button', { name: 'Zoom out', exact: true }).click();
-  const zoomedOut = await immediateState('zoom out');
-  expect(zoomedOut.variance).toBeGreaterThan(10);
-  await expect.poll(async () => Number(await root.getAttribute('data-view-requests'))).toBeGreaterThan(initialViews);
-  expect(Number(await root.getAttribute('data-geometry-requests')) - initialGeometry).toBeLessThanOrEqual(2);
-
-  await page.getByRole('button', { name: 'Restart animation', exact: true }).click();
-  await immediateState('restart');
-  await page.waitForTimeout(800);
-  await immediateState('restart settled');
-  const events = await readSceneEvents(page);
-  const expectedIds = project.layers.map(layer => layer.id);
-  const draw = events.filter(event => event.command === 'draw'
-    && event.layerIds.join(',') === expectedIds.join(',')).at(-1);
-  expect(draw).toBeDefined();
-  expectCompleteMeshes(draw!, expectedIds);
-  expect(await page.locator('.artwork-gpu').count()).toBe(1);
-});
-
-test('keeps Firefox-style GPU zoom on the compositor', async ({ page, isMobile }) => {
-  test.skip(isMobile, 'The desktop wheel gesture is covered here; mobile pinch is covered separately.');
-  await page.addInitScript(() => {
-    const getExtension = WebGL2RenderingContext.prototype.getExtension;
-    WebGL2RenderingContext.prototype.getExtension = function (name) {
-      return name === 'WEBGL_debug_renderer_info' ? null : Reflect.apply(getExtension, this, [name]);
-    };
-    const post = Worker.prototype.postMessage;
-    Worker.prototype.postMessage = function (message, ...args) {
-      if (message?.type === 'view') document.documentElement.dataset.viewRequests =
-        String(Number(document.documentElement.dataset.viewRequests ?? 0) + 1);
-      return Reflect.apply(post, this, [message, ...args]);
-    };
-  });
-  await page.goto('/');
-  await page.locator('.artwork path').first().waitFor();
-  await playAnimation(page);
-  await page.locator('.artwork-gpu').waitFor({ state: 'visible' });
-  await pauseAnimation(page);
-  await expect(page.locator('.artwork-gpu')).toBeVisible();
-  const root = page.locator('html');
-  const before = Number(await root.getAttribute('data-view-requests'));
-  const canvas = page.locator('.artwork-gpu');
-  for (let i = 0; i < 8; i++) await page.getByRole('button', { name: 'Zoom in', exact: true }).click();
-  await expect(canvas).toHaveCSS('transform', /matrix/);
-  expect(Number(await root.getAttribute('data-view-requests'))).toBe(before);
-  await page.waitForTimeout(900);
-  expect(Number(await root.getAttribute('data-view-requests'))).toBeGreaterThan(before);
-  await expect(canvas).toHaveCSS('transform', 'none');
-});
-
-test('keeps dense presets at display rate without rebuilding geometry', async ({ page, isMobile }) => {
-  test.skip(isMobile, 'The display-rate benchmark is covered on desktop.');
-  await page.addInitScript(() => {
-    const getExtension = WebGL2RenderingContext.prototype.getExtension;
-    WebGL2RenderingContext.prototype.getExtension = function (name) {
-      return name === 'WEBGL_debug_renderer_info' ? null : Reflect.apply(getExtension, this, [name]);
-    };
-    const post = Worker.prototype.postMessage;
-    Worker.prototype.postMessage = function (message, ...args) {
-      if (message?.type === 'geometry') {
-        document.documentElement.dataset.geometryRequests =
-          String(Number(document.documentElement.dataset.geometryRequests ?? 0) + 1);
-      }
-      return Reflect.apply(post, this, [message, ...args]);
-    };
-  });
-  await page.goto('/');
-  for (const id of ['solar', 'nocturne']) {
-    const project = freshPreset(PRESETS.findIndex(preset => preset.id === id));
-    project.layers = project.layers.map(layer => structuredClone(layer));
-    await page.getByLabel('Open project file').setInputFiles({
-      name: `${id}.json`, mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(project)),
-    });
-    await page.getByLabel('Project name').waitFor();
-    await playAnimation(page);
-    await page.locator('.artwork-gpu').waitFor({ state: 'visible' });
-    // Keep measuring after the incremental build finishes so the assertion
-    // covers the shader-driven breathing phase, not only the reveal.
-    await page.waitForTimeout(3000);
-    const root = page.locator('html');
-    const requests = Number(await root.getAttribute('data-geometry-requests'));
-    expect(Number(await root.getAttribute('data-geometry-requests'))).toBe(requests);
-    const fps = await page.evaluate(async () => {
-      let frames = 0;
-      const start = performance.now();
-      await new Promise<void>(resolve => {
-        const tick = () => {
-          frames++;
-          if (performance.now() - start < 1000) requestAnimationFrame(tick);
-          else resolve();
-        };
-        requestAnimationFrame(tick);
-      });
-      return frames;
-    });
-    expect(fps).toBeGreaterThanOrEqual(30);
-    await pauseAnimation(page);
-  }
-});
-
-test('reveals and then breathes twist-only GPU artwork', async ({ page }) => {
-  await page.addInitScript(() => {
-    const getExtension = WebGL2RenderingContext.prototype.getExtension;
-    WebGL2RenderingContext.prototype.getExtension = function (name: string) {
-      return name === 'WEBGL_debug_renderer_info' ? null : Reflect.apply(getExtension, this, [name]);
-    };
-    const post = Worker.prototype.postMessage;
-    Worker.prototype.postMessage = function (message, ...args: any[]) {
-      if (message?.type === 'geometry') {
-        document.documentElement.dataset.geometryRequests =
-          String(Number(document.documentElement.dataset.geometryRequests ?? 0) + 1);
-      }
-      if (message?.type === 'creation') {
-        document.documentElement.dataset.creationMessages =
-          String(Number(document.documentElement.dataset.creationMessages ?? 0) + 1);
-      }
-      if (message?.type === 'view') {
-        document.documentElement.dataset.viewRequests =
-          String(Number(document.documentElement.dataset.viewRequests ?? 0) + 1);
-      }
-      return Reflect.apply(post, this, [message, ...args]);
-    };
-  });
-  const project = freshPreset();
-  project.motion.rotate = false;
-  project.motion.twist = true;
-  project.motion.amplitude = 2;
-  project.layers = project.layers.map(layer => ({ ...layer, detail: 32 }));
-  await page.goto('/');
-  await page.getByLabel('Open project file').setInputFiles({
-    name: 'twist-only.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(project)),
-  });
-  const canvas = page.locator('.artwork-gpu');
-  await expect(page.locator('.artwork path').first()).toBeAttached();
-  await playAnimation(page);
-  await expect(page.locator('html')).toHaveAttribute('data-geometry-requests', '1');
-  await expect(page.locator('html').getAttribute('data-creation-messages')).not.toBeNull();
-  await expect(canvas).toBeVisible();
-  const before = await canvas.screenshot();
-  await page.waitForTimeout(2000);
-  const after = await canvas.screenshot();
-  expect(before.equals(after)).toBe(false);
-
-  // After the incremental reveal completes, the same mesh keeps breathing. No
-  // geometry is rebuilt while the shader pose changes.
-  const viewsWhileBreathing = Number(await page.locator('html').getAttribute('data-view-requests'));
-  const breathStart = await canvas.screenshot();
-  await page.waitForTimeout(600);
-  const breathEnd = await canvas.screenshot();
-  expect(Number(await page.locator('html').getAttribute('data-view-requests'))).toBeGreaterThan(viewsWhileBreathing);
-  expect(breathEnd.equals(breathStart)).toBe(false);
-  expect(Number(await page.locator('html').getAttribute('data-geometry-requests'))).toBe(1);
-
-  // Pausing is allowed to trade the lighter motion mesh for the exact,
-  // full-detail composition before the user exports or edits it.
-  await pauseAnimation(page);
-  await expect(canvas).toBeVisible();
-  await expect.poll(async () => Number(await page.locator('html').getAttribute('data-geometry-requests'))).toBe(2);
-});
-
-test('animates the SVG preview if the worker has no canvas support', async ({ page }) => {
-  await disableWebGL(page);
-  await page.route(/\/src\/render\.worker\.ts\?.*worker_file/, async route => {
-    const response = await route.fetch();
-    await route.fulfill({ response, body: `globalThis.OffscreenCanvas = undefined;\n${await response.text()}` });
-  });
-  await page.goto('/');
-  const path = page.locator('.artwork path').first();
-  await expect(path).toBeVisible();
-  await playAnimation(page);
-  const initial = await path.getAttribute('d');
-  await expect(path).not.toHaveAttribute('d', initial!);
-  await expect(path).toBeVisible();
-  await expect(path).toHaveClass(/creation-path/);
-  await page.waitForTimeout(1800);
-  await expect(path).toBeVisible();
-  await expect(page.locator('.artwork-playback')).toBeHidden();
 });

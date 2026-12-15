@@ -1,8 +1,8 @@
 import { useEffect, useId, useRef, useState, type Ref, type ReactNode } from 'react';
 import { ChevronDown, X } from 'lucide-react';
 
-export function IconButton({ label, children, onClick, disabled, active, className = '' }: { label: string; children: ReactNode; onClick?: () => void; disabled?: boolean; active?: boolean; className?: string }) {
-  return <button type="button" className={`icon-button ${active ? 'active' : ''} ${className}`} aria-label={label} aria-pressed={active === undefined ? undefined : active} title={label} onClick={onClick} disabled={disabled}>{children}</button>;
+export function IconButton({ label, children, onClick, disabled, active, className = '', dataTutorialTarget }: { label: string; children: ReactNode; onClick?: () => void; disabled?: boolean; active?: boolean; className?: string; dataTutorialTarget?: string }) {
+  return <button type="button" data-tutorial-target={dataTutorialTarget} className={`icon-button ${active ? 'active' : ''} ${className}`} aria-label={label} aria-pressed={active === undefined ? undefined : active} title={label} onClick={onClick} disabled={disabled}>{children}</button>;
 }
 
 type DraftProps = {
@@ -82,8 +82,8 @@ export function Toggle({ label, checked, onChange, hint }: { label: string; chec
   return <label className="toggle-field"><span>{label}{hint && <small>{hint}</small>}</span><input type="checkbox" checked={checked} onChange={e => onChange(e.target.checked)} /><span className="switch" aria-hidden="true" /></label>;
 }
 
-export function Section({ title, icon, children, open = true, badge }: { title: string; icon: ReactNode; children: ReactNode; open?: boolean; badge?: ReactNode }) {
-  return <details className="control-section" open={open}><summary><span>{icon}{title}</span><span className="section-end">{badge}<ChevronDown size={14} /></span></summary><div className="section-body">{children}</div></details>;
+export function Section({ title, icon, children, open = true, badge, dataTutorialTarget }: { title: string; icon: ReactNode; children: ReactNode; open?: boolean; badge?: ReactNode; dataTutorialTarget?: string }) {
+  return <details className="control-section" open={open} data-tutorial-target={dataTutorialTarget}><summary><span>{icon}{title}</span><span className="section-end">{badge}<ChevronDown size={14} /></span></summary><div className="section-body">{children}</div></details>;
 }
 
 export function Modal({ title, subtitle, children, onClose, wide = false }: { title: string; subtitle?: string; children: ReactNode; onClose: () => void; wide?: boolean }) {

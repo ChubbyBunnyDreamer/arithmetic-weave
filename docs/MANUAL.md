@@ -1,6 +1,6 @@
 # Studio tutorial
 
-Open [Arithmetic Weave](https://chubbybunnydreamer.github.io/arithmetic-weave/) and choose **Tutorial** next to **Explore presets** to read the guide in the studio.
+Open [Arithmetic Weave](https://chubbybunnydreamer.github.io/arithmetic-weave/) and choose **Tutorial** to start the guided spotlight walkthrough. Every step has **Skip step**, **Skip tutorial**, and **Next**.
 
 ## Quick start
 
@@ -8,7 +8,7 @@ Open [Arithmetic Weave](https://chubbybunnydreamer.github.io/arithmetic-weave/) 
 2. In **Layers**, enter `75` in **Opacity (%)** and press Enter. Close the controls on a phone, then try **Undo** and **Redo**.
 3. Use **Save project** to download your recipe, **Open** to reopen it, and **Export** to make an image.
 
-Scroll over the artwork to zoom, drag to pan, and double-click to fit the artwork. On a phone, a one-finger swipe scrolls the studio. Use two fingers to pan or pinch the artwork. The canvas toolbar provides zoom, fit, and fullscreen controls.
+Scroll over the artwork to zoom, drag to pan, and double-click to fit the artwork. On a phone, a one-finger swipe scrolls the studio. Use two fingers to pan or pinch the artwork. The canvas toolbar provides zoom, fit, and fullscreen controls. In **Interaction**, enable **Mesh network** to drag the still image directly; the mesh itself stays invisible, and clicking sends a localized wave.
 
 ## Compose with relations
 
@@ -21,19 +21,18 @@ Under **Form & structure**, choose **Threads**, **Mosaic**, or **Contours**, the
 ## Explore a prime lattice
 
 1. Open **Pascal Mosaic** or **Crosswind Contours**. To add a lattice to another project, choose **Add relation** and select **Cellular automaton**.
-2. Open **Motion** and set **Generation** to `12`. Play advances at four generations per second. The lattice holds at generation 63, and **Restart animation** returns to generation 0.
-3. In Pascal Mosaic, change the prime from `3` to `7` in **Relations**. Compare the two images at generation 12 with the same seed, lattice size, and starting density.
-4. Compare **Pascal weights** with **Neighbor sum**. Change **Starting density** to vary the share of cells initially set to one. Change **Random seed** to reset the composition to generation 0 with a new starting grid.
+2. In Pascal Mosaic, change the prime from `3` to `7` in **Relations**. Compare the two still images with the same seed, lattice size, and starting density.
+3. Compare **Pascal weights** with **Neighbor sum**. Change **Starting density** to vary the share of cells initially set to one. Change **Random seed** to create a new starting grid.
 
-The two rules add weighted neighbors and take the remainder modulo the chosen prime. A generation can become uniform. Jump to another generation, change the prime, or increase the starting density to explore a different outcome. [How the lattice and its shortcuts work](MATHEMATICS.md#evolving-a-prime-lattice)
+The two rules add weighted neighbors and take the remainder modulo the chosen prime. A starting grid can become uniform. Change the prime, seed, or starting density to explore a different outcome. [How the lattice and its shortcuts work](MATHEMATICS.md#evolving-a-prime-lattice)
 
-## Animate, save, and export
+## Shape, save, and export
 
-Use the **Motion** panel for rotation and breathing twist, or a wave button in **Relations** to animate an individual parameter. Pause before exporting the frame you want. Zoom and pan affect the canvas view only.
+The **Interaction** panel controls the invisible mesh. Dragging the artwork bends the nearest hidden control point; clicking creates a localized wave. **Mesh influence** sets the radius and **Reset mesh network** restores the original still image. Zoom and pan affect the canvas view only.
 
 | Action | Result |
 | --- | --- |
-| **Save project** | Downloads a `.weave.json` recipe with the layers, seed, and playhead. |
+| **Save project** | Downloads a `.weave.json` recipe with the layers, seed, and settings. |
 | **Save preset** | Saves a named recipe to this device’s preset library, with options to update, rename, and duplicate it. |
 | **Export SVG** | Downloads vector paths and embeds the editable studio recipe. |
 | **Export PNG** | Downloads a still image at up to 4096 pixels on the longest side. |

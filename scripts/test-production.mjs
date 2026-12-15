@@ -45,8 +45,9 @@ try {
   await gpuPage.locator('.artwork-gpu').waitFor({ state: 'attached' });
   const openControls = gpuPage.getByRole('button', { name: 'Open controls', exact: true });
   if (await openControls.isVisible()) await openControls.click();
-  await gpuPage.getByRole('button', { name: 'Motion', exact: true }).click();
-  await gpuPage.locator('.motion-buttons').getByRole('button', { name: 'Play animation', exact: true }).click();
+  await gpuPage.getByRole('button', { name: 'Interaction', exact: true }).click();
+  await gpuPage.getByLabel('Mesh network').check();
+  assert.equal(await gpuPage.getByRole('button', { name: /Play animation|Pause|Restart animation/ }).count(), 0);
   await gpuPage.locator('.artwork-gpu').waitFor({ state: 'visible' });
   assert.deepEqual(gpuErrors, []);
   console.log('Production PixiJS worker verified under the GitHub Pages subdirectory.');
