@@ -1,18 +1,38 @@
+/**
+ * Spotlight-style guided walkthrough.
+ *
+ * The component owns only presentation and step progression. App.tsx supplies
+ * the ordered step content and the IDs of real controls to highlight. This
+ * separation keeps tutorial copy out of the rendering geometry and lets any
+ * control opt in by adding `data-tutorial-target`.
+ */
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { CircleHelp, SkipForward } from 'lucide-react';
 
 export type GuidedTutorialStep = {
+  /** Selector suffix for `[data-tutorial-target]`; omit it for a text-only step. */
   target?: string;
   title: string;
   body: string;
+  /** Concrete instruction shown under the explanatory body. */
   action?: string;
+  /** Included only when the 700px mobile media query matches. */
   mobileOnly?: boolean;
+  /** Excluded when the 700px mobile media query matches. */
   desktopOnly?: boolean;
+  /**
+   * Some steps change which controls are visible (for example, opening the
+   * mobile panel). If a user skips such a step, the tutorial still performs
+   * that navigation so later spotlights cannot point into a hidden panel.
+   */
   prepareOnSkip?: boolean;
 };
 
 type Rect = { top: number; left: number; width: number; height: number };
 
+// Geometry constants are in CSS pixels. The card is deliberately larger than
+// its shortest possible content so positioning has a stable budget to work
+// with before the browser performs its final text layout.
 const cardWidth = 360;
 const cardHeight = 280;
 const viewportMargin = 18;
@@ -26,11 +46,16 @@ export default function GuidedTutorial({ steps, onFinish }: {
   steps: GuidedTutorialStep[];
   onFinish: () => void;
 }) {
+  // `-1` is the finished marker. Keeping it in the same state as the current
+  // step avoids a separate "closing" render between the final step and unmount.
   const [stepIndex, setStepIndex] = useState(0);
+  // The measured target bounds drive both the spotlight and the black mask.
   const [rect, setRect] = useState<Rect | null>(null);
   const [isMobile, setIsMobile] = useState(() => window.matchMedia('(max-width:700px)').matches);
   const headingId = useId();
   const card = useRef<HTMLElement | null>(null);
+  // A ref is used rather than state because it must be true only during the
+  // synchronous synthetic click performed by `skipStep`.
   const preparingSkip = useRef(false);
   const visibleSteps = useMemo(() => steps.filter(step =>
     isMobile ? !step.desktopOnly : !step.mobileOnly), [isMobile, steps]);
@@ -39,6 +64,10 @@ export default function GuidedTutorial({ steps, onFinish }: {
   const advance = useCallback(() => {
     setStepIndex(index => index + 1 >= visibleSteps.length ? -1 : index + 1);
   }, [visibleSteps.length]);
+
+  // The parent unmounts this component when the index reaches the finished
+  // marker. An effect makes that transition happen after React commits the
+  // final step change, avoiding state updates during another component's render.
 
   useEffect(() => {
     if (stepIndex < 0) onFinish();
@@ -51,6 +80,9 @@ export default function GuidedTutorial({ steps, onFinish }: {
     return () => query.removeEventListener('change', update);
   }, []);
 
+  // Measure the active target whenever the step, viewport, or target size
+  // changes. The spotlight is derived from measurements rather than CSS hover
+  // so it remains correct while scrolling and resizing.
   useEffect(() => {
     if (stepIndex < 0 || !step) return;
     setRect(null);
@@ -94,11 +126,16 @@ export default function GuidedTutorial({ steps, onFinish }: {
     };
   }, [step, stepIndex]);
 
+  // Move keyboard focus to the card on every step. Screen-reader users hear
+  // the new heading without hunting for it behind the dark backdrop.
   useEffect(() => {
     if (stepIndex < 0) return;
     card.current?.focus();
   }, [stepIndex]);
 
+  // Capture the user's real click before the application handles it. This
+  // lets clicking a highlighted control both perform that control's action and
+  // advance the walkthrough in one gesture.
   useEffect(() => {
     if (stepIndex < 0 || !step?.target) return;
     const onClick = (event: MouseEvent) => {
@@ -129,6 +166,8 @@ export default function GuidedTutorial({ steps, onFinish }: {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [stepIndex]);
 
+  // Skipping remains available at every step, but visibility-gating steps
+  // first open the panel they describe so later targets are measurable.
   const skipStep = () => {
     if (step.prepareOnSkip && step.target) {
       const element = document.querySelector<HTMLElement>(`[data-tutorial-target="${step.target}"]`);
@@ -145,6 +184,9 @@ export default function GuidedTutorial({ steps, onFinish }: {
 
   if (stepIndex < 0 || !step) return null;
 
+  // Expand the measured target by the spotlight padding. The four backdrop
+  // rectangles below form a rectangular hole without pointer-events on the
+  // highlighted control itself.
   const cut: { top: number; left: number; right: number; bottom: number; width: number } | null = rect && {
     top: clamp(rect.top - spotlightPadding, 0, window.innerHeight),
     left: clamp(rect.left - spotlightPadding, 0, window.innerWidth),
@@ -159,6 +201,9 @@ export default function GuidedTutorial({ steps, onFinish }: {
     { top: cut.bottom, left: 0, width: '100vw', height: `${Math.max(0, window.innerHeight - cut.bottom)}px` },
   ] : [{ top: 0, left: 0, width: '100vw', height: '100vh' }];
 
+  // Place the explanation beside the target when possible. On narrow screens
+  // or a very wide target, place it above or below instead so it never covers
+  // the action the user is being asked to try.
   let cardLeft: number, cardTop: number;
   if (!cut) {
     cardLeft = (window.innerWidth - Math.min(cardWidth, window.innerWidth - 32)) / 2;

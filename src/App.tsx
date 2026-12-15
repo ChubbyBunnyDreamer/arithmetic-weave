@@ -29,6 +29,12 @@ function formatPlayhead(time: number) {
 
 function nextSeed() { return crypto.getRandomValues(new Uint32Array(1))[0]; }
 
+/**
+ * The walkthrough is data-driven: each entry names a real control with
+ * `data-tutorial-target` and describes one distinct capability. GuidedTutorial
+ * measures that control and highlights it; this file does not need to know
+ * anything about viewport geometry.
+ */
 const guidedTutorialStorageKey = 'arithmetic-weave:guided-tutorial:v1';
 const guidedTutorialSteps: GuidedTutorialStep[] = [
   {
@@ -112,8 +118,13 @@ export default function App() {
   const { project, editing, getCurrent, edit, begin, end, goBack, goForward, canUndo, canRedo, saved, ready } = useProject();
   const [selected, setSelected] = useState(project.layers[0].id);
   const layer = project.layers.find(l => l.id === selected) ?? project.layers[0];
+  // Mesh interaction is presentation-only state. It is deliberately not part
+  // of the saved recipe: dragging an image should not mutate its mathematical
+  // source data.
   const [meshNetworkEnabled, setMeshNetworkEnabled] = useState(false);
   const [meshInfluence, setMeshInfluence] = useState(180);
+  // Incrementing this counter asks Artboard to clear all mesh offsets without
+  // cloning the project or changing the selected preset.
   const [meshResetRevision, setMeshResetRevision] = useState(0);
   const presentedTime = useRef<number | null>(null);
   const clock = useRef(project.motion.time);

@@ -999,6 +999,15 @@ export default function Artboard({ project, playing, editing, playbackRevision =
   }, [moveView]);
   const reset = () => moveView(initialView);
   const [width, height] = size;
+  /**
+   * Convert a viewport pointer into artwork-local coordinates.
+   *
+   * The pending view stores pan and zoom in screen pixels. To undo that
+   * transform, remove the pan, subtract the zoom-around-the-center offset,
+   * then divide by the zoom factor. All hidden mesh control points live in
+   * this stable local coordinate space, so their offsets remain correct while
+   * the camera moves.
+   */
   const localPointer = (event: React.PointerEvent<HTMLDivElement>): Point => {
     const bounds = host.current?.getBoundingClientRect();
     const view = pendingView.current;
@@ -1010,6 +1019,8 @@ export default function Artboard({ project, playing, editing, playbackRevision =
       y: (y - view.y - (1 - view.zoom) * size[1] / 2) / view.zoom,
     };
   };
+  // Pointer capture guarantees that a drag that leaves the artwork still
+  // receives pointer-up or pointer-cancel and cannot leave a stale drag.
   const stopMeshDrag = (pointerId: number) => {
     if (meshDrag.current?.id !== pointerId) return;
     meshDrag.current = null;
@@ -1043,6 +1054,9 @@ export default function Artboard({ project, playing, editing, playbackRevision =
       onPointerMove={e => {
         const activeMeshDrag = meshDrag.current;
         if (activeMeshDrag?.id === e.pointerId) {
+          // Store the offset in artwork-local coordinates. The shader pose is
+          // rebuilt from these offsets, and camera updates convert it back to
+          // screen coordinates without rebuilding any GPU geometry.
           const point = localPointer(e), base = meshNodeOrigins[activeMeshDrag.node];
           const offset = {
             x: Math.max(-180, Math.min(180, point.x - base.x)),
@@ -1053,6 +1067,8 @@ export default function Artboard({ project, playing, editing, playbackRevision =
           setMeshOffsetsState(nextOffsets);
           return;
         }
+        // When mesh interaction is disabled, the same pointer path pans the
+        // view instead. This keeps the two interaction modes mutually exclusive.
         const active = drag.current;
         if (active?.id !== e.pointerId) return;
         moveView({ ...active.view, x: active.view.x + e.clientX - active.start.x, y: active.view.y + e.clientY - active.start.y });
