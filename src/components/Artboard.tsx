@@ -15,6 +15,8 @@ type View = Point & { zoom: number };
 type Camera = Omit<FrameViewport, 'density'>;
 type PointerRipple = { x: number; y: number; start: number };
 type MeshOffset = { x: number; y: number };
+type CameraGesture = 'pan' | 'zoom';
+type PendingClick = { id: number; x: number; y: number; moved: boolean; wantsRipple: boolean };
 const initialView: View = { zoom: 1, x: 0, y: 0 };
 const zoomSettleDelay = 650;
 const playbackInterval = 1000 / 60;
@@ -51,7 +53,10 @@ export default function Artboard({ project, playing, editing, playbackRevision =
   const vectorSvg = useRef<SVGSVGElement>(null);
   const snapshotCanvas = useRef<HTMLCanvasElement>(null);
   const interactionRef = useRef(false);
+  const cameraGesture = useRef<CameraGesture | null>(null);
   const gpuInteractionBase = useRef<Camera | null>(null);
+  const gpuInteractionBaseView = useRef<View | null>(null);
+  const pendingClick = useRef<PendingClick | null>(null);
   const snapshotReady = useRef(false);
   const snapshotVersion = useRef(0);
   const pendingView = useRef(initialView);
@@ -83,10 +88,7 @@ export default function Artboard({ project, playing, editing, playbackRevision =
   const pointerRipple = useRef<PointerRipple | null>(null);
   const pausedRippleFrame = useRef(0);
   const meshOffsets = useRef<MeshOffset[]>(Array.from({ length: meshNetworkNodeCount }, () => ({ x: 0, y: 0 })));
-  const [meshOffsetsState, setMeshOffsetsState] = useState<MeshOffset[]>(meshOffsets.current);
-  const [meshViewZoom, setMeshViewZoom] = useState(1);
   const [rippleRevision, setRippleRevision] = useState(0);
-  const meshViewZoomRef = useRef(1);
   const meshDrag = useRef<{ id: number; node: number } | null>(null);
   const callbacks = useRef({ onError, onFrame, onAutomatonFrame, onNotices });
   callbacks.current = { onError, onFrame, onAutomatonFrame, onNotices };
@@ -222,7 +224,7 @@ export default function Artboard({ project, playing, editing, playbackRevision =
       }
     }
   }, [setSnapshotVisible]);
-  const beginInteraction = useCallback(() => {
+  const beginInteraction = useCallback((baseView: View) => {
     if (interactionRef.current) return;
     interactionRef.current = true;
     // A paused GPU surface is already a raster. Keep the last GPU camera as
@@ -230,7 +232,12 @@ export default function Artboard({ project, playing, editing, playbackRevision =
     // playback, however, defer to the worker camera immediately: a stale CSS
     // transform over an already-moving render can blank or duplicate the view.
     if (showGpu && !playing) {
-      gpuInteractionBase.current = activeCamera.current.viewport;
+      // A completed pan keeps its original base. Starting another pan must
+      // extend that transform rather than replace it with a second origin.
+      if (!gpuInteractionBase.current) {
+        gpuInteractionBase.current = activeCamera.current.viewport;
+        gpuInteractionBaseView.current = baseView;
+      }
       return;
     }
     if (showGpu && playing) return;
@@ -262,11 +269,18 @@ export default function Artboard({ project, playing, editing, playbackRevision =
   useLayoutEffect(() => {
     if (seenProjectRevision.current === projectRevision) return;
     seenProjectRevision.current = projectRevision;
+    // A new recipe can change the artwork dimensions and fit. Do not reuse a
+    // composited pan from the old camera; rebuild the GPU viewport first.
+    interactionRef.current = false;
+    cameraGesture.current = null;
+    gpuInteractionBase.current = null;
+    gpuInteractionBaseView.current = null;
     snapshotVisibleRef.current = false;
     if (snapshotCanvas.current) snapshotCanvas.current.hidden = true;
     if (canvas.current) canvas.current.hidden = true;
     if (gpu) {
       gpu.canvas.hidden = true;
+      gpu.canvas.style.transform = '';
       gpuPose.current = null;
       gpu.clear();
     }
@@ -309,6 +323,13 @@ export default function Artboard({ project, playing, editing, playbackRevision =
     // iterations, while dragging N points costs N rather than always 25.
     return { origins, offsets: offsetData, count: activeCount, radius: influence * view.zoom };
   }, [meshNodeOrigins, meshInfluence, size]);
+  // The GPU worker keeps the camera at the start of a composited interaction.
+  // Mesh and ripple coordinates must therefore be posed in that base view, not
+  // in the currently panned CSS view. This mapping is used without flushing a
+  // worker render, so a pure pan remains compositor-only.
+  const renderView = useCallback(() => gpuInteractionBaseView.current ?? pendingView.current, []);
+  const createRenderMeshPose = useCallback((offsets: MeshOffset[] = meshOffsets.current) =>
+    createMeshPose(offsets, renderView()), [createMeshPose, renderView]);
   const applyCamera = useCallback((view: View) => {
     const [width, height] = size;
     const viewport: Camera = {
@@ -322,19 +343,14 @@ export default function Artboard({ project, playing, editing, playbackRevision =
     // The network overlay lives in viewport coordinates and follows exactly the
     // same camera transform as the artwork without becoming a second surface.
     activeCamera.current = { viewport, zoom: view.zoom };
-    if (meshViewZoomRef.current !== view.zoom) {
-      meshViewZoomRef.current = view.zoom;
-      setMeshViewZoom(view.zoom);
-    }
     if (gpu && (showGpu || meshNetworkEnabled)) {
+      const base = gpuInteractionBase.current;
       // Camera space, not canvas space, owns network origins. Keep the CPU copy
       // in sync before a direct GPU camera update so pan and zoom move the
-      // deformation with the artwork instead of leaving it behind.
-      if (meshNetworkEnabled && !(interactionRef.current && gpuInteractionBase.current)) {
-        gpu.updateMesh(createMeshPose(undefined, view));
-      }
-      const base = gpuInteractionBase.current;
-      if (interactionRef.current && base) {
+      // deformation with the artwork instead of leaving it behind. While a GPU
+      // camera is composited, the pose already matches that worker camera.
+      if (meshNetworkEnabled && !base) gpu.updateMesh(createMeshPose(undefined, view));
+      if (base) {
         const ratio = viewport.scale / base.scale;
         gpu.canvas.style.transform =
           `translate3d(${viewport.x - base.x * ratio}px, ${viewport.y - base.y * ratio}px, 0) scale(${ratio})`;
@@ -357,13 +373,16 @@ export default function Artboard({ project, playing, editing, playbackRevision =
   // playback begins before the 650 ms settle timer, abandon the compositor
   // base immediately so it cannot be applied to an animation frame.
   useEffect(() => {
-    if (!playing || !gpu) return;
+    if (!playing) return;
+    interactionRef.current = false;
+    cameraGesture.current = null;
     gpuInteractionBase.current = null;
-    if (gpu.canvas.style.transform) {
-      gpu.canvas.style.transform = '';
-      try { gpu.setCamera(activeCamera.current.viewport, resolutionScale); } catch { disableGpu.current(); }
-    }
-  }, [playing, gpu, resolutionScale]);
+    gpuInteractionBaseView.current = null;
+    if (gpu?.canvas.style.transform) gpu.canvas.style.transform = '';
+    // Playback owns the actual GPU camera. Reapplying the pending view also
+    // resets the parent transform when the vector/CPU path takes over.
+    updateCamera.current(pendingView.current);
+  }, [playing, gpu]);
 
   // Disabling the network must also remove its shader deformation. Otherwise a
   // hidden interaction could continue to affect animation or a later redraw.
@@ -374,9 +393,9 @@ export default function Artboard({ project, playing, editing, playbackRevision =
 
   useEffect(() => {
     meshOffsets.current = Array.from({ length: meshNetworkNodeCount }, () => ({ x: 0, y: 0 }));
-    setMeshOffsetsState(meshOffsets.current);
     pointerRipple.current = null;
-    if (gpu && meshNetworkEnabled) gpu.setMesh(createMeshPose(meshOffsets.current));
+    if (gpu && meshNetworkEnabled) gpu.setMesh(createRenderMeshPose(meshOffsets.current));
+    // Deliberately revision-only: resizing must not erase the user's drag pose.
   }, [projectRevision, meshResetRevision]);
 
   const { layers, seed, background, aspect, motion } = project;
@@ -497,7 +516,7 @@ export default function Artboard({ project, playing, editing, playbackRevision =
         }
       }
       if (gpuPlayback) {
-        gpu.setBreath(amplitude, phase, rippleData, meshNetworkEnabled ? createMeshPose() : undefined, present ? () => { if (active) presentedTime.current = time; } : undefined);
+        gpu.setBreath(amplitude, phase, rippleData, meshNetworkEnabled ? createRenderMeshPose() : undefined, present ? () => { if (active) presentedTime.current = time; } : undefined);
       }
       if (!gpuPlayback || !showGpu) {
         // The CPU fallback already animates geometry through its recipe. Do not
@@ -554,7 +573,7 @@ export default function Artboard({ project, playing, editing, playbackRevision =
     document.addEventListener('visibilitychange', resume);
     frame = requestAnimationFrame(tick);
     return () => { active = false; cancelAnimationFrame(frame); document.removeEventListener('visibilitychange', resume); };
-  }, [playing, playbackRevision, speed, clock, presentedTime, artWidth, artHeight, project.motion.time, changesWithTime, discretePlayback, readDiscreteClock, gpu, gpuStaticTransform, gpuRevealMotion, motion.twist, motion.speed, motion.amplitude, observeFrameTime, meshNetworkEnabled, createMeshPose]);
+  }, [playing, playbackRevision, speed, clock, presentedTime, artWidth, artHeight, project.motion.time, changesWithTime, discretePlayback, readDiscreteClock, gpu, gpuStaticTransform, gpuRevealMotion, motion.twist, motion.speed, motion.amplitude, observeFrameTime, meshNetworkEnabled, createRenderMeshPose]);
 
   // Clicks remain interactive while paused: the shader owns the ripple, so this
   // does not rebuild geometry or reveal a second surface.
@@ -565,17 +584,17 @@ export default function Artboard({ project, playing, editing, playbackRevision =
       if (stopped) return;
       const ripple = pointerRipple.current;
       if (!ripple) {
-        gpu.setBreath(0, 0, undefined, meshNetworkEnabled ? createMeshPose() : undefined);
+        gpu.setBreath(0, 0, undefined, meshNetworkEnabled ? createRenderMeshPose() : undefined);
         return;
       }
       const age = (performance.now() - ripple.start) / 1000;
       if (age >= 2.2) {
         pointerRipple.current = null;
-        gpu.setBreath(0, 0, undefined, meshNetworkEnabled ? createMeshPose() : undefined);
+        gpu.setBreath(0, 0, undefined, meshNetworkEnabled ? createRenderMeshPose() : undefined);
         return;
       }
       const decay = 1 - age / 2.2;
-      gpu.setBreath(0, 0, { x: ripple.x, y: ripple.y, age, strength: 1.35 * decay * decay }, meshNetworkEnabled ? createMeshPose() : undefined);
+      gpu.setBreath(0, 0, { x: ripple.x, y: ripple.y, age, strength: 1.35 * decay * decay }, meshNetworkEnabled ? createRenderMeshPose() : undefined);
       pausedRippleFrame.current = requestAnimationFrame(tick);
     };
     pausedRippleFrame.current = requestAnimationFrame(tick);
@@ -583,7 +602,7 @@ export default function Artboard({ project, playing, editing, playbackRevision =
       stopped = true;
       cancelAnimationFrame(pausedRippleFrame.current);
     };
-  }, [playing, gpu, meshNetworkEnabled, createMeshPose, rippleRevision]);
+  }, [playing, gpu, meshNetworkEnabled, createRenderMeshPose, rippleRevision]);
 
   const gpuGeometryAnimation = changesWithTime && !gpuStaticTransform;
   const poseTime = gpuStaticTransform ? 0 : changesWithTime ? motion.time : 0;
@@ -655,8 +674,8 @@ export default function Artboard({ project, playing, editing, playbackRevision =
   // Pointer updates and camera changes are the only events that issue views.
   useEffect(() => {
     if (!gpu || !meshNetworkEnabled || !showGpu) return;
-    gpu.setMesh(createMeshPose());
-  }, [gpu, meshNetworkEnabled, showGpu, meshInfluence, meshOffsetsState, createMeshPose]);
+    gpu.setMesh(createRenderMeshPose());
+  }, [gpu, meshNetworkEnabled, showGpu, meshInfluence, createRenderMeshPose]);
 
   useLayoutEffect(() => {
     const engine = renderer.current;
@@ -913,39 +932,74 @@ export default function Artboard({ project, playing, editing, playbackRevision =
     return stop;
   }, [cameraRevision, playbackRevision, recipe, frameRecipe, poseTime, activeQuality, rotating, observeRenderTime, rasterPlayback, animatedPlayback, gpuPlayback, containsAutomaton, discretePlayback, artWidth, artHeight, background, clock, speed, presentedTime, readDiscreteClock, positionCanvas, gpu, editing]);
 
+  // Finish an interaction without doing unnecessary GPU work. A pure GPU pan
+  // already has the correct CSS transform and the worker camera is unchanged,
+  // so settling it only needs to mark the gesture inactive. Zoom and vector
+  // pans still take the established settle path because they must become sharp
+  // again after the transient compositor transform.
+  const settleInteraction = useCallback((force = false) => {
+    const keepCompositedGpuPan = !force && showGpu && cameraGesture.current === 'pan' && gpuInteractionBase.current;
+    interactionRef.current = false;
+    cameraGesture.current = null;
+    if (keepCompositedGpuPan) return;
+
+    gpuInteractionBase.current = null;
+    gpuInteractionBaseView.current = null;
+    const zoom = pendingView.current.zoom;
+    rasterZoomRef.current = zoom;
+    const source = vectorSvg.current;
+    if (source) {
+      const [width, height] = size;
+      source.setAttribute('viewBox', `${width / 2 - width / (2 * zoom)} ${height / 2 - height / (2 * zoom)} ${width / zoom} ${height / zoom}`);
+    }
+    // The snapshot is only a transient interaction accelerator. Once the
+    // vector has its final viewBox, hide the bitmap and remove the parent's
+    // zoom transform. Otherwise the low-resolution snapshot stays on top
+    // and the settled artwork remains blurred.
+    setSnapshotVisible(false, true);
+    if (rotating) setCameraRevision(revision => revision + 1);
+    // Render the settled camera once. Until then, the compositor moves the
+    // existing GPU raster, so Firefox wheel gestures cannot stall the mesh.
+    updateCamera.current(pendingView.current);
+  }, [showGpu, size, setSnapshotVisible, rotating]);
+
+  // A retained pan is valid only for the camera that produced its raster. If
+  // the host size, fit, or GPU resolution changes, force one real camera update
+  // instead of stretching an obsolete backing store across a new viewport.
+  const cameraLayout = `${size[0]}x${size[1]}:${artWidth}x${artHeight}:${fit}:${frameX}:${frameY}:${resolutionScale}`;
+  const seenCameraLayout = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (seenCameraLayout.current === null) {
+      seenCameraLayout.current = cameraLayout;
+      return;
+    }
+    if (seenCameraLayout.current !== cameraLayout) {
+      seenCameraLayout.current = cameraLayout;
+      if (gpuInteractionBase.current) settleInteraction(true);
+    } else seenCameraLayout.current = cameraLayout;
+  }, [cameraLayout, settleInteraction]);
+
   const moveView = useCallback((next: View) => {
     const previous = pendingView.current;
     if (previous.zoom === next.zoom && previous.x === next.x && previous.y === next.y) return;
+    // Capture the pre-gesture camera before overwriting the pending view. The
+    // GPU worker and its mesh pose remain in this coordinate space while CSS
+    // translates and scales the already-rendered raster.
+    beginInteraction(previous);
     pendingView.current = next;
+    const gesture: CameraGesture = previous.zoom === next.zoom ? 'pan' : 'zoom';
+    cameraGesture.current = cameraGesture.current === 'zoom' || gesture === 'zoom' ? 'zoom' : 'pan';
     // Wheel and trackpad events can arrive much faster than frames. Store the
     // latest view here and do all timer, DOM, and state work once per frame.
     if (!viewFrame.current) viewFrame.current = requestAnimationFrame(() => {
       viewFrame.current = 0;
       const current = pendingView.current;
-      beginInteraction();
       clearTimeout(zoomIdle.current);
       // Repaint the SVG once at the final scale. Until then, move a raster
       // snapshot on the compositor instead of re-rendering vector paths.
       zoomIdle.current = window.setTimeout(() => {
         zoomIdle.current = 0;
-        interactionRef.current = false;
-        gpuInteractionBase.current = null;
-        const zoom = pendingView.current.zoom;
-        rasterZoomRef.current = zoom;
-        const source = vectorSvg.current;
-        if (source) {
-          const [width, height] = size;
-          source.setAttribute('viewBox', `${width / 2 - width / (2 * zoom)} ${height / 2 - height / (2 * zoom)} ${width / zoom} ${height / zoom}`);
-        }
-        // The snapshot is only a transient interaction accelerator. Once the
-        // vector has its final viewBox, hide the bitmap and remove the parent's
-        // zoom transform. Otherwise the low-resolution snapshot stays on top
-        // and the settled artwork remains blurred.
-        setSnapshotVisible(false, true);
-        if (rotating) setCameraRevision(revision => revision + 1);
-        // Render the settled camera once. Until then, the compositor moves the
-        // existing GPU raster, so Firefox wheel gestures cannot stall the mesh.
-        updateCamera.current(pendingView.current);
+        settleInteraction();
       }, zoomSettleDelay);
       updateCamera.current(current);
       if (current.zoom !== reportedZoom.current) {
@@ -954,7 +1008,7 @@ export default function Artboard({ project, playing, editing, playbackRevision =
         if (label) label.textContent = `${Math.round(current.zoom * 100)}%`;
       }
     });
-  }, [beginInteraction, rotating, size, setSnapshotVisible]);
+  }, [beginInteraction, settleInteraction]);
   useEffect(() => () => {
     cancelAnimationFrame(viewFrame.current);
     clearTimeout(zoomIdle.current);
@@ -1043,6 +1097,25 @@ export default function Artboard({ project, playing, editing, playbackRevision =
       y: (y - view.y - (1 - view.zoom) * size[1] / 2) / view.zoom,
     };
   };
+  /**
+   * Map a viewport point into the GPU worker's current coordinate space.
+   *
+   * A composited pan leaves the worker camera at its pre-pan position. Click
+   * ripples are viewport coordinates, so this inverse-transforms through the
+   * pending CSS view and then forward through the retained worker view.
+   */
+  const renderPointFromViewport = (point: Point): Point => {
+    const current = pendingView.current, base = renderView();
+    if (!gpuInteractionBase.current || base === current) return point;
+    const logical = {
+      x: (point.x - current.x - (1 - current.zoom) * size[0] / 2) / current.zoom,
+      y: (point.y - current.y - (1 - current.zoom) * size[1] / 2) / current.zoom,
+    };
+    return {
+      x: base.x + (1 - base.zoom) * size[0] / 2 + base.zoom * logical.x,
+      y: base.y + (1 - base.zoom) * size[1] / 2 + base.zoom * logical.y,
+    };
+  };
   // Pointer capture guarantees that a drag that leaves the artwork still
   // receives pointer-up or pointer-cancel and cannot leave a stale drag.
   const stopMeshDrag = (pointerId: number) => {
@@ -1053,10 +1126,12 @@ export default function Artboard({ project, playing, editing, playbackRevision =
     <div ref={host} className="artboard-host" onDoubleClick={e => { if (!(e.target as Element).closest('button')) reset(); }}
       onPointerDown={e => {
         const target = e.target as Element;
-        if (!target.closest('button')) {
-          const bounds = e.currentTarget.getBoundingClientRect();
-          pointerRipple.current = { x: e.clientX - bounds.left, y: e.clientY - bounds.top, start: performance.now() };
-          setRippleRevision(revision => revision + 1);
+        const wantsRipple = !target.closest('button');
+        // Ripples are clicks, not drags. Remember the candidate and decide on
+        // pointer-up; otherwise every pan or mesh drag would start a 2.2 s
+        // render loop after the movement had already finished.
+        if (wantsRipple && e.button === 0) {
+          pendingClick.current = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false, wantsRipple };
         }
         if (e.button !== 0 || drag.current || target.closest('button')) return;
         e.currentTarget.setPointerCapture(e.pointerId);
@@ -1076,6 +1151,10 @@ export default function Artboard({ project, playing, editing, playbackRevision =
         drag.current = { id: e.pointerId, view: pendingView.current, start: { x: e.clientX, y: e.clientY } };
       }}
       onPointerMove={e => {
+        const candidate = pendingClick.current;
+        if (candidate?.id === e.pointerId && Math.hypot(e.clientX - candidate.x, e.clientY - candidate.y) > 3) {
+          candidate.moved = true;
+        }
         const activeMeshDrag = meshDrag.current;
         if (activeMeshDrag?.id === e.pointerId) {
           // Store the offset in artwork-local coordinates. The shader pose is
@@ -1087,8 +1166,9 @@ export default function Artboard({ project, playing, editing, playbackRevision =
             y: Math.max(-180, Math.min(180, point.y - base.y)),
           };
           meshOffsets.current[activeMeshDrag.node] = offset;
-          const nextOffsets = [...meshOffsets.current];
-          setMeshOffsetsState(nextOffsets);
+          // Update the uniform pose directly. React state would only cause an
+          // extra render and cannot improve what the shader already receives.
+          gpu?.setMesh(createRenderMeshPose());
           return;
         }
         // When mesh interaction is disabled, the same pointer path pans the
@@ -1097,9 +1177,25 @@ export default function Artboard({ project, playing, editing, playbackRevision =
         if (active?.id !== e.pointerId) return;
         moveView({ ...active.view, x: active.view.x + e.clientX - active.start.x, y: active.view.y + e.clientY - active.start.y });
       }}
-      onPointerUp={e => stopMeshDrag(e.pointerId)}
-      onPointerCancel={e => stopMeshDrag(e.pointerId)}
-      onLostPointerCapture={e => { stopMeshDrag(e.pointerId); if (drag.current?.id === e.pointerId) drag.current = null; }}>
+      onPointerUp={e => {
+        stopMeshDrag(e.pointerId);
+        const candidate = pendingClick.current;
+        if (candidate?.id !== e.pointerId) return;
+        pendingClick.current = null;
+        if (!candidate.wantsRipple || candidate.moved) return;
+        const bounds = e.currentTarget.getBoundingClientRect();
+        pointerRipple.current = {
+          ...renderPointFromViewport({ x: e.clientX - bounds.left, y: e.clientY - bounds.top }),
+          start: performance.now(),
+        };
+        setRippleRevision(revision => revision + 1);
+      }}
+      onPointerCancel={e => { pendingClick.current = null; stopMeshDrag(e.pointerId); }}
+      onLostPointerCapture={e => {
+        pendingClick.current = null;
+        stopMeshDrag(e.pointerId);
+        if (drag.current?.id === e.pointerId) drag.current = null;
+      }}>
       {(rasterPlayback || showFrame) && <canvas ref={canvas} className="artwork-playback" aria-hidden="true" hidden={!showFrame} />}
       <div ref={artwork} className="artwork-surface" style={{ width, height }}>
         <canvas ref={snapshotCanvas} className="artwork-snapshot" aria-hidden="true" />

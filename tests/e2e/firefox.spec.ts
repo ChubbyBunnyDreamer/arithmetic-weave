@@ -35,6 +35,7 @@ test('Firefox GPU mesh interaction stays invisible and shader-linked', async ({ 
   await enableMeshNetwork(page);
   const canvas = page.locator('.artwork-gpu');
   await canvas.waitFor({ state: 'visible', timeout: 15000 });
+  await expect(canvas).toHaveAttribute('data-render-mode', 'worker');
   await expect(page.locator('.artwork')).toBeHidden();
   await expect(page.locator('.mesh-node')).toHaveCount(0);
   await expect(page.locator('.mesh-network')).toHaveCount(0);

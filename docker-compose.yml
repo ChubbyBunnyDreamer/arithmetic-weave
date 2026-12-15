@@ -1,0 +1,8 @@
+services:
+  arithmetic-weave:
+    build: .
+    image: arithmetic-weave:local
+    container_name: arithmetic-weave
+    ports:
+      - "8080:80"
+    restart: unless-stopped

@@ -1,0 +1,11 @@
+.git
+.github
+docs
+examples
+node_modules
+dist
+release
+test-results
+playwright-report
+*.tsbuildinfo
+.DS_Store

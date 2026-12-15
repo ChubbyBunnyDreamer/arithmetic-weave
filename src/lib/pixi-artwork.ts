@@ -32,13 +32,16 @@ export class PixiArtwork {
   private camera: FrameViewport | null = null;
   private hasScene = false;
 
-  private constructor(private readonly app: Application, private readonly canvas: OffscreenCanvas) {
+  private constructor(private readonly app: Application, private readonly canvas: HTMLCanvasElement | OffscreenCanvas) {
     this.artwork.addChild(this.layers);
     this.app.stage.addChild(this.artwork);
   }
 
-  static async create(canvas: OffscreenCanvas, preserveDrawingBuffer = false) {
-    DOMAdapter.set(WebWorkerAdapter);
+  static async create(canvas: HTMLCanvasElement | OffscreenCanvas, preserveDrawingBuffer = false) {
+    // Pixi's worker adapter is only valid inside a Worker. Safari supports a
+    // regular main-thread WebGL canvas even though it cannot create WebGL on
+    // an OffscreenCanvas inside a Worker, so the renderer must stay adaptive.
+    if (typeof window === 'undefined') DOMAdapter.set(WebWorkerAdapter);
     const app = new Application();
     await app.init({
       canvas,
@@ -153,8 +156,20 @@ export class PixiArtwork {
 
   async exportPng(scene: MeshScene, width: number, height: number, background: string, transparent = false) {
     this.draw(scene, width, height, background, false, transparent, true);
-    const gl = this.canvas.getContext('webgl2') as WebGL2RenderingContext | null;
-    gl?.finish();
-    return this.canvas.convertToBlob({ type: 'image/png' });
+    if ('getContext' in this.canvas) {
+      const gl = this.canvas.getContext('webgl2') as WebGL2RenderingContext | null;
+      gl?.finish();
+    }
+    if ('convertToBlob' in this.canvas) return this.canvas.convertToBlob({ type: 'image/png' });
+    const htmlCanvas = this.canvas as HTMLCanvasElement;
+    if (typeof htmlCanvas.toBlob !== 'function') throw new Error('The browser cannot encode canvas images.');
+    return new Promise<Blob>((resolve, reject) => {
+      htmlCanvas.toBlob((blob: Blob | null) =>
+        blob ? resolve(blob) : reject(new Error('The browser could not encode the PNG.')), 'image/png');
+    });
+  }
+
+  destroy() {
+    this.app.destroy(true, { children: true, texture: true });
   }
 }

@@ -7,6 +7,7 @@ Arithmetic Weave is a browser studio for building generative art from number pat
 ## Contents
 
 - [Highlights](#highlights)
+- [Browser support](#browser-support)
 - [Build and run](#build-and-run)
 - [Project map](#project-map)
 - [Source guide](#source-guide)
@@ -24,17 +25,55 @@ Arithmetic Weave is a browser studio for building generative art from number pat
 - Indexed WebGL/WebGPU-style mesh rendering through PixiJS
 - Invisible, drag-to-shape mesh interaction
 - Guided spotlight tutorial
+- Static Docker image for local hosting
 - SVG and PNG export
 - Local project and preset storage
-- Unit, integration, browser, production, and Firefox-specific tests
+- Unit, integration, browser, production, Firefox, and Safari tests
+
+## Browser support
+
+The studio targets current Chromium, Firefox, and Safari. Chromium and Firefox
+use a dedicated GPU Worker with an `OffscreenCanvas`; Safari is feature-probed
+and uses the same PixiJS renderer on a normal main-thread canvas when Worker
+GPU contexts are unavailable. Every engine uses WebGPU when available, WebGL 2
+when it is not, and the full-detail vector SVG renderer as the final fallback.
+
+See [Browser support](docs/browser-support.md) for the complete compatibility
+and fallback matrix.
 
 ## Build and run
 
-### Requirements
+### Run in Docker
 
+The repository includes a self-contained production container. Docker is the
+only requirement for this path:
+
+```sh
+docker compose up --build
+```
+
+Open:
+
+```text
+http://localhost:8080/
+```
+
+The container builds the site with Node, serves the resulting `dist/` directory
+with Nginx, and needs no browser plugins or host-side Node installation. Stop it
+with `Ctrl+C` when running in the foreground, or `docker compose down` when
+running detached. To run without Compose:
+
+```sh
+docker build -t arithmetic-weave .
+docker run --rm -p 8080:80 arithmetic-weave
+```
+
+### Requirements for local development
+
+- Docker 24 or newer, **or**
 - Node.js 22.12 or newer
 - npm 10.9 or newer
-- Chromium and Firefox for the full browser test suite
+- Chromium, Firefox, and WebKit for the full browser test suite
 
 ### Install dependencies
 
@@ -91,7 +130,7 @@ npm test
 Browser end-to-end tests:
 
 ```sh
-npx playwright install --with-deps chromium firefox
+npx playwright install --with-deps chromium firefox webkit
 npm run test:e2e
 ```
 
@@ -107,8 +146,12 @@ npm run test:production
 arithmetic-weave/
 ├── index.html                 Vite HTML entry point
 ├── package.json                npm scripts and dependencies
-├── playwright.config.ts        Browser-test projects and configuration
+├── playwright.config.ts        Chromium, Firefox, and Safari browser-test projects
 ├── vite.config.ts              Build, path aliases, and worker bundling
+├── Dockerfile                   Multi-stage Node build and Nginx runtime
+├── docker-compose.yml          One-command local production container
+├── nginx.conf                  Static-file, cache, and SPA routing policy
+├── .dockerignore               Files excluded from the Docker build context
 ├── src/                        Application source
 ├── tests/                      Unit, integration, and E2E tests
 ├── scripts/                    Build, packaging, and production checks
@@ -176,9 +219,9 @@ arithmetic-weave/
 
 | Path | What it contains |
 | --- | --- |
-| `src/lib/pixi-surface.ts` | Main-thread PixiJS worker bridge. Sends cameras, scenes, mesh poses, creation progress, and export commands. |
+| `src/lib/pixi-surface.ts` | PixiJS renderer facade. Chooses a dedicated Worker for Chromium/Firefox or the Safari-compatible main-thread canvas, then sends cameras, scenes, mesh poses, creation progress, and export commands. |
 | `src/pixi.worker.ts` | Dedicated GPU rendering worker. Receives scenes and view commands from `pixi-surface.ts`. |
-| `src/lib/pixi-artwork.ts` | PixiJS application, scene graph, mesh lifecycle, background policy, rendering, and PNG export. |
+| `src/lib/pixi-artwork.ts` | Shared PixiJS application, scene graph, mesh lifecycle, background policy, rendering, and PNG export for Worker and main-thread modes. |
 | `src/lib/pixi-mesh.ts` | WebGL GLSL and WebGPU WGSL shaders, vertex attributes, mesh pose uniforms, and GPU buffers. |
 | `src/lib/gpu-export.ts` | Helpers for GPU export paths. |
 
@@ -208,10 +251,15 @@ More specifically:
 4. `render.ts` creates either a vector scene or a mesh scene.
 5. For vector output, `VectorArtwork.tsx` draws the scene as SVG.
 6. For GPU output, `mesh-geometry.ts` triangulates paths and transfers typed arrays to `pixi.worker.ts`.
-7. `pixi-artwork.ts` uploads the buffers and renders through `pixi-mesh.ts`.
-8. `pixi-surface.ts` returns presentation and scene-state messages to `Artboard.tsx`.
+7. `pixi-surface.ts` selects the Worker or Safari-compatible main-thread execution mode.
+8. `pixi-artwork.ts` uploads the buffers and renders through `pixi-mesh.ts`.
+9. Worker mode returns presentation and scene-state messages to `Artboard.tsx`; Safari main-thread mode renders in the same facade.
 
 The GPU mesh remains static during interaction. Camera changes and mesh deformation update uniforms rather than rebuilding geometry.
+
+PixiJS requests WebGPU first and falls back to WebGL. This gives Safari,
+Chromium, and Firefox the fastest API their current implementation exposes
+without creating three separate renderers.
 
 ## Interactive mesh
 
@@ -257,6 +305,7 @@ No mesh nodes or connecting lines are rendered, and dragging does not rebuild GP
 | `tests/e2e/rendering.spec.ts` | Core rendering, zoom, GPU, mesh, import, export, and surface-ownership regressions. |
 | `tests/e2e/tutorial.spec.ts` | Desktop and mobile guided-tutorial behavior. |
 | `tests/e2e/firefox.spec.ts` | Firefox-specific GPU and tutorial regressions. |
+| `tests/e2e/safari.spec.ts` | Safari/WebKit GPU, mesh, and tutorial regressions. |
 | `tests/e2e/relations.spec.ts` | Relation editing and project round trips. |
 | `tests/e2e/studio.spec.ts` | Studio workflows, local recovery, files, exports, and blank recipes. |
 
@@ -271,5 +320,6 @@ No mesh nodes or connecting lines are rendered, and dragging does not rebuild GP
 ## Further reading
 
 - [Studio tutorial](docs/MANUAL.md)
+- [Browser support](docs/browser-support.md)
 - [Mathematical and rendering techniques](docs/MATHEMATICS.md)
 - [Example artworks](examples/)

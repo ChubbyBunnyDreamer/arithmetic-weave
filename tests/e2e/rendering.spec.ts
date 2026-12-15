@@ -132,6 +132,8 @@ test('mesh network stays invisible and shapes the static GPU artwork without reb
         }
         document.documentElement.dataset.meshOffset = String(meshOffset);
         document.documentElement.dataset.rippleStrength = String(message.ripple?.strength ?? 0);
+        document.documentElement.dataset.meshViewRequests =
+          String(Number(document.documentElement.dataset.meshViewRequests ?? 0) + 1);
       }
       return Reflect.apply(post, this, [message, ...args]);
     };
@@ -161,6 +163,12 @@ test('mesh network stays invisible and shapes the static GPU artwork without reb
   await page.mouse.move(box.x + box.width / 2 + 52, box.y + box.height / 2 + 27, { steps: 10 });
   await page.mouse.up();
   await expect.poll(async () => Number(await page.locator('html').getAttribute('data-mesh-offset'))).toBeGreaterThan(20);
+  // The worker coalesces rapid drags to one in-flight view. Give that final
+  // latest-wins frame time to drain before proving that release starts no loop.
+  await page.waitForTimeout(100);
+  const meshViewsAfterRelease = Number(await page.locator('html').getAttribute('data-mesh-view-requests') ?? 0);
+  await page.waitForTimeout(500);
+  expect(Number(await page.locator('html').getAttribute('data-mesh-view-requests') ?? 0)).toBe(meshViewsAfterRelease);
   let dragged!: Buffer;
   await expect.poll(async () => {
     dragged = await canvas.screenshot();
@@ -200,6 +208,65 @@ test('mesh network stays invisible and shapes the static GPU artwork without reb
   await expect.poll(async () => Number(await page.locator('html').getAttribute('data-mesh-offset'))).toBe(0);
   await expect(canvas).toBeVisible();
   await expect(page.locator('.artwork')).toBeHidden();
+});
+
+test('pure mouse pan keeps the GPU raster composited without post-gesture renders', async ({ page, isMobile }) => {
+  test.skip(isMobile, 'The desktop test covers precise pointer dragging; mobile uses the same GPU surface.');
+  await page.addInitScript(() => {
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (message, ...args) {
+      if (message?.type === 'geometry' || message?.type === 'draw' || message?.type === 'view') {
+        document.documentElement.dataset[`${message.type}Requests`] =
+          String(Number(document.documentElement.dataset[`${message.type}Requests`] ?? 0) + 1);
+      }
+      return Reflect.apply(post, this, [message, ...args]);
+    };
+  });
+  await page.goto('/');
+  await page.locator('.artwork path').first().waitFor();
+  await enableMeshNetwork(page);
+  const canvas = page.locator('.artwork-gpu');
+  await canvas.waitFor({ state: 'visible' });
+  await expect(canvas).toHaveAttribute('data-render-mode', 'worker');
+  // Turning the network off leaves the static GPU surface active, but makes the
+  // pointer path a camera pan instead of a mesh deformation drag.
+  await page.getByLabel('Mesh network').uncheck();
+  // Let the clear-mesh view drain before the gesture window starts.
+  await page.waitForTimeout(500);
+
+  const root = page.locator('html');
+  await root.evaluate(element => {
+    delete element.dataset.geometryRequests;
+    delete element.dataset.drawRequests;
+    delete element.dataset.viewRequests;
+  });
+  const host = page.locator('[data-tutorial-target="canvas"]');
+  const box = (await host.boundingBox())!;
+  const x = box.x + box.width / 2, y = box.y + box.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 84, y - 42, { steps: 12 });
+  await page.mouse.up();
+  // The settle delay is intentionally longer than the test wait. If the pan
+  // incorrectly flushed a worker view, this assertion catches it.
+  await page.waitForTimeout(900);
+  expect(Number(await root.getAttribute('data-geometry-requests') ?? 0)).toBe(0);
+  expect(Number(await root.getAttribute('data-draw-requests') ?? 0)).toBe(0);
+  expect(Number(await root.getAttribute('data-view-requests') ?? 0)).toBe(0);
+  await expect(canvas).toBeVisible();
+  await expect(page.locator('.artwork')).toBeHidden();
+  await expect(page.locator('.mesh-node')).toHaveCount(0);
+  await expect(canvas).toHaveCSS('transform', /matrix/);
+  expect(await canvas.evaluate(element => element.style.transform)).toContain('translate3d');
+
+  // Zoom is not a pure pan. It must still flush one settled worker view so the
+  // backing-store density and camera match the new scale.
+  await root.evaluate(element => { delete element.dataset.viewRequests; });
+  await page.getByRole('button', { name: 'Zoom in', exact: true }).click();
+  await page.waitForTimeout(900);
+  expect(Number(await root.getAttribute('data-view-requests') ?? 0)).toBeGreaterThanOrEqual(1);
+  await expect(canvas).toBeVisible();
+  await expect.poll(() => canvas.evaluate(element => element.style.transform)).toBe('');
 });
 
 test('mesh network falls back to the static vector when WebGL is unavailable', async ({ page }) => {

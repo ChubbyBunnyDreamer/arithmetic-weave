@@ -16,6 +16,10 @@ RELEASE = ROOT / "release"
 # and test the repository.
 ROOT_FILES = (
     ".gitignore",
+    ".dockerignore",
+    "Dockerfile",
+    "docker-compose.yml",
+    "nginx.conf",
     "index.html",
     "package.json",
     "package-lock.json",

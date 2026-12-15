@@ -17,5 +17,10 @@ export default defineConfig({
       use: { ...devices['Desktop Firefox'], viewport: { width: 1440, height: 1000 } },
       grep: /Firefox/,
     },
+    {
+      name: 'safari',
+      use: { ...devices['Desktop Safari'], viewport: { width: 1440, height: 1000 } },
+      grep: /Safari/,
+    },
   ],
 });
