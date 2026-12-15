@@ -37,6 +37,22 @@ test('adds more than three layers, reorders, duplicates and removes them', async
   await expect(page.getByRole('button', { name: 'Add layer', exact: true })).toBeEnabled();
 });
 
+test('creates a blank recipe and recovers by adding a source', async ({ page }) => {
+  await page.getByRole('button', { name: /Explore presets/ }).click();
+  await page.getByRole('button', { name: 'Blank recipe', exact: true }).click();
+  await expect(page.getByLabel('Project name')).toHaveValue('Untitled recipe');
+  await expect(page.locator('.render-status')).toBeHidden();
+  await expect(page.getByText('Add an enabled source to start weaving.')).toBeVisible();
+  await expect(page.locator('.artwork path')).toHaveCount(0);
+  await expect(page.locator('.artwork-gpu')).toBeHidden();
+
+  await openControls(page);
+  await page.getByRole('button', { name: 'Add relation', exact: true }).click();
+  await page.getByRole('dialog').getByRole('button', { name: /^Wave / }).click();
+  await expect(page.locator('.artwork path').first()).toBeVisible();
+  await expect(page.locator('.render-status')).toBeHidden();
+});
+
 test('saves and imports projects, and rejects invalid files without replacing the artwork', async ({ page }) => {
   const file = freshPreset(2);
   await page.getByLabel('Open project file').setInputFiles({ name: 'sample.weave.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(file)) });

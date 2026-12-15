@@ -354,7 +354,15 @@ test('pans at 400 percent without changing settled SVG geometry or its viewBox',
   await expect.poll(async () => (await frame.boundingBox())!.x - before).toBeCloseTo(65);
   await expect(svg).toHaveAttribute('viewBox', viewBox!);
   await expect(path).toHaveAttribute('d', original!);
-  await expect(host.locator('.artwork-snapshot')).toBeVisible();
+  // The snapshot is only for the gesture. Once panning settles, the crisp
+  // vector must own the screen and the parent zoom transform must be removed.
+  await expect(host.locator('.artwork-snapshot')).toBeHidden();
+  await expect(svg).toBeVisible();
+  const settledScale = await frame.evaluate(element => {
+    const scale = element.style.transform.match(/scale\(([^)]+)\)/)?.[1];
+    return scale ? Number(scale) : 1;
+  });
+  expect(settledScale).toBeCloseTo(1, 5);
 });
 
 test('uses the full workspace and shows artwork beyond the centered frame', async ({ page }) => {
@@ -479,10 +487,16 @@ test('keeps throttled panning and zooming on the composited snapshot', async ({ 
   await zoomMeasure;
   expect(await frameCount()).toBeGreaterThan(40);
 
-  // The snapshot remains composited after zoom settles. The vector's new
-  // viewBox is updated while it is display:none, avoiding a synchronous repaint.
-  await expect(snapshot).toBeVisible();
+  // The snapshot is composited only during the gesture. After zoom settles, the
+  // crisp vector replaces it and the parent transform returns to identity.
+  await expect(snapshot).toBeHidden();
   await expect(snapshot).toHaveAttribute('data-snapshot-ready', 'true');
+  await expect(page.locator('.artwork')).toBeVisible();
+  const settledZoomScale = await page.locator('.artwork-surface').evaluate(element => {
+    const scale = element.style.transform.match(/scale\(([^)]+)\)/)?.[1];
+    return scale ? Number(scale) : 1;
+  });
+  expect(settledZoomScale).toBeCloseTo(1, 5);
   const panMeasure = measureInteraction();
   await page.mouse.move(x, y);
   await page.mouse.down();
@@ -494,7 +508,8 @@ test('keeps throttled panning and zooming on the composited snapshot', async ({ 
   await page.mouse.up();
   await panMeasure;
   expect(await frameCount()).toBeGreaterThan(40);
-  await expect(snapshot).toBeVisible();
+  await expect(snapshot).toBeHidden();
+  await expect(page.locator('.artwork')).toBeVisible();
   await expect(page.locator('.artwork path')).toHaveCount(18);
 });
 
@@ -562,14 +577,15 @@ test('keeps Orchid nocturne zoom gestures smooth without recapturing the snapsho
   const serializations = await page.evaluate(() => (window as typeof window & { __snapshotSerializations?: number }).__snapshotSerializations ?? 0);
   expect(frames).toBeGreaterThan(120);
   expect(serializations).toBe(0);
-  await expect(snapshot).toBeVisible();
+  await expect(snapshot).toBeHidden();
+  await expect(page.locator('.artwork')).toBeVisible();
   await expect(page.locator('.artwork path')).toHaveCount(21);
   await expect(page.getByRole('button', { name: '50%', exact: true })).toBeVisible();
-  const snapshotScale = await page.locator('.artwork-surface').evaluate(element => {
+  const settledSurfaceScale = await page.locator('.artwork-surface').evaluate(element => {
     const scale = element.style.transform.match(/scale\(([^)]+)\)/)?.[1];
-    return scale ? Number(scale) : Number.NaN;
+    return scale ? Number(scale) : 1;
   });
-  expect(snapshotScale).toBeCloseTo(0.5, 1);
+  expect(settledSurfaceScale).toBeCloseTo(1, 5);
 
   // Repeated zoom-in/zoom-out gestures must not derive the next viewBox from
   // the previous, hidden viewBox. The vector remains cropped only to the host.

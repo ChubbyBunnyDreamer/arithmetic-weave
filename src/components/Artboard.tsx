@@ -163,14 +163,17 @@ export default function Artboard({ project, playing, editing, playbackRevision =
     const transform = `translate3d(${camera.x - source.x * ratio}px, ${camera.y - source.y * ratio}px, 0px) scale(${ratio})`;
     if (target.style.transform !== transform) target.style.transform = transform;
   }, []);
-  const setSnapshotVisible = useCallback((visible: boolean) => {
+  const setSnapshotVisible = useCallback((visible: boolean, restoreVector = false) => {
     snapshotVisibleRef.current = visible;
     if (snapshotCanvas.current) snapshotCanvas.current.hidden = !visible;
-    // Turning a snapshot off must not turn the vector on. The presentation-mode
-    // effect is the sole owner of vector visibility; doing both here allowed a
-    // static vector copy to appear underneath the animated GPU canvas.
     if (visible && vectorSvg.current) vectorSvg.current.style.display = 'none';
-  }, []);
+    // Hiding a snapshot does not normally change presentation ownership. The
+    // zoom-settle path explicitly opts in because it has just replaced the
+    // transient bitmap with the vector's final, full-resolution viewBox.
+    if (!visible && restoreVector && !playing && !showFrame && !showGpu && vectorSvg.current) {
+      vectorSvg.current.style.display = 'block';
+    }
+  }, [playing, showFrame, showGpu]);
   const captureSnapshot = useCallback(async function captureSnapshot() {
     if (snapshotCapturing.current) {
       snapshotRetry.current = true;
@@ -433,9 +436,11 @@ export default function Artboard({ project, playing, editing, playbackRevision =
   useEffect(() => {
     if (presentationMode !== 'empty' || !gpu) return;
     gpuPose.current = null;
-    setScene(null);
+    // Keep a real empty scene so the artboard can render its guidance message
+    // instead of remaining in the transitional loading state.
+    setScene({ layers: [], notices: {}, empty: true, seed: project.seed });
     gpu.clear();
-  }, [presentationMode, gpu]);
+  }, [presentationMode, gpu, project.seed]);
   // A restart must start from an actually empty GPU scene. Clear before the
   // render effect can draw the new reveal; worker messages remain ordered.
   useLayoutEffect(() => {
@@ -658,6 +663,20 @@ export default function Artboard({ project, playing, editing, playbackRevision =
 
     if (!engine) return;
     let stopped = false;
+    // A blank recipe intentionally has no renderable source. The project
+    // transition above starts in the loading state so the previous artwork is
+    // hidden immediately; finish that transition here instead of waiting for a
+    // geometry request that has no work to do.
+    if (!hasArtwork) {
+      settled.current = null;
+      gpuPose.current = null;
+      setScene({ layers: [], notices: {}, empty: true, seed: project.seed });
+      setFrameEmpty(true);
+      setShowFrame(false);
+      setShowGpu(false);
+      setRendering(false);
+      return;
+    }
     const saved = settled.current?.recipe === recipe ? settled.current : null;
     if (!gpuPlayback && !rasterPlayback && saved?.time === poseTime && saved.quality === activeQuality) {
       setScene(saved.scene);
@@ -918,6 +937,11 @@ export default function Artboard({ project, playing, editing, playbackRevision =
           const [width, height] = size;
           source.setAttribute('viewBox', `${width / 2 - width / (2 * zoom)} ${height / 2 - height / (2 * zoom)} ${width / zoom} ${height / zoom}`);
         }
+        // The snapshot is only a transient interaction accelerator. Once the
+        // vector has its final viewBox, hide the bitmap and remove the parent's
+        // zoom transform. Otherwise the low-resolution snapshot stays on top
+        // and the settled artwork remains blurred.
+        setSnapshotVisible(false, true);
         if (rotating) setCameraRevision(revision => revision + 1);
         // Render the settled camera once. Until then, the compositor moves the
         // existing GPU raster, so Firefox wheel gestures cannot stall the mesh.
@@ -930,7 +954,7 @@ export default function Artboard({ project, playing, editing, playbackRevision =
         if (label) label.textContent = `${Math.round(current.zoom * 100)}%`;
       }
     });
-  }, [beginInteraction, rotating, size]);
+  }, [beginInteraction, rotating, size, setSnapshotVisible]);
   useEffect(() => () => {
     cancelAnimationFrame(viewFrame.current);
     clearTimeout(zoomIdle.current);
