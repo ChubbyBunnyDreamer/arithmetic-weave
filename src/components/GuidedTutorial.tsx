@@ -73,7 +73,10 @@ export default function GuidedTutorial({ steps, onFinish }: {
       });
     };
     const element = document.querySelector<HTMLElement>(`[data-tutorial-target="${step.target}"]`);
-    element?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    // Jump rather than smooth-scroll: the card must never appear before its
+    // spotlight, including when the target starts below the viewport.
+    element?.scrollIntoView({ block: 'center', behavior: 'auto' });
+    measure();
     const frames = [50, 150, 300, 550, 850].map(delay => window.setTimeout(measure, delay));
     const frame = requestAnimationFrame(measure);
     window.addEventListener('resize', measure);
