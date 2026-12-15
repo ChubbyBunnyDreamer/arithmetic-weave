@@ -19,8 +19,8 @@ test('guided tutorial highlights each control and is skippable at every step', a
 
   for (let step = 1; step <= 13; step++) {
     await expect(tutorial.getByText(`Step ${step} of 13`)).toBeVisible();
-    if (step < 13) await tutorial.getByRole('button', { name: 'Skip step', exact: true }).click();
-    else await tutorial.getByRole('button', { name: 'Finish', exact: true }).click();
+    await expect(tutorial.locator('.guided-tutorial-spotlight')).toHaveCount(1);
+    await tutorial.getByRole('button', { name: 'Skip step', exact: true }).click();
   }
 
   await expect(tutorial).toHaveCount(0);
@@ -36,7 +36,7 @@ test('guided tutorial follows real clicks through the static mesh workflow', asy
   const tutorial = page.locator('.guided-tutorial');
   await expect(tutorial.getByText('Step 1 of 13')).toBeVisible();
 
-  await tutorial.getByRole('button', { name: 'Next', exact: true }).click();
+  await page.locator('[data-tutorial-target="canvas"]').click();
   await expect(tutorial.getByText('Step 2 of 13')).toBeVisible();
   await page.locator('[data-tutorial-target="preset"]').click();
   await expect(tutorial.getByText('Step 3 of 13')).toBeVisible();
@@ -71,7 +71,7 @@ test('guided tutorial follows real clicks through the static mesh workflow', asy
   await page.locator('[data-tutorial-target="export"]').click();
   await expect(tutorial.getByText('Step 13 of 13')).toBeVisible();
   await expect(page.getByRole('dialog', { name: 'Take your weave with you.' })).toHaveCount(0);
-  await tutorial.getByRole('button', { name: 'Finish', exact: true }).click();
+  await page.locator('[data-tutorial-target="restart-tutorial"]').click();
   await expect(tutorial).toHaveCount(0);
 });
 
@@ -98,7 +98,7 @@ test('mobile guided tutorial opens and closes the control panel', async ({ page,
   await page.locator('.artwork path').first().waitFor();
   await expect(page.locator('.guided-tutorial').getByText('Step 1 of 15')).toBeVisible();
   await expect(page.locator('.guided-tutorial-spotlight')).toBeVisible();
-  await page.locator('.guided-tutorial').getByRole('button', { name: 'Next', exact: true }).click();
+  await page.locator('[data-tutorial-target="canvas"]').click();
   await expect(page.locator('.guided-tutorial').getByText('Step 2 of 15')).toBeVisible();
   await expect(page.locator('.guided-tutorial-spotlight')).toBeVisible();
   await page.locator('[data-tutorial-target="open-controls"]').click();

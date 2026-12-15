@@ -37,7 +37,7 @@ const guidedTutorialSteps: GuidedTutorialStep[] = [
     action: 'Try a drag or click the highlighted artwork.',
   },
   {
-    target: 'open-controls', title: 'Open the controls', mobileOnly: true,
+    target: 'open-controls', title: 'Open the controls', mobileOnly: true, prepareOnSkip: true,
     body: 'On a phone, the controls are tucked away so the artwork gets the full screen.',
     action: 'Tap the highlighted button.',
   },
@@ -62,7 +62,7 @@ const guidedTutorialSteps: GuidedTutorialStep[] = [
     action: 'Click the highlighted relation.',
   },
   {
-    target: 'interaction', title: 'Open interaction controls',
+    target: 'interaction', title: 'Open interaction controls', prepareOnSkip: true,
     body: 'Mesh interaction is controlled separately from the artwork itself. It uses the GPU but keeps the presentation surface clean and invisible.',
     action: 'Click the highlighted Interaction tab.',
   },
@@ -102,8 +102,9 @@ const guidedTutorialSteps: GuidedTutorialStep[] = [
     action: 'Click the highlighted export button.',
   },
   {
-    title: 'You are ready',
-    body: 'Everything is yours to explore: presets, layers, relations, invisible mesh shaping, variations, saving, and export. Come back to this walkthrough anytime from Tutorial.',
+    target: 'restart-tutorial', title: 'Replay the guide',
+    body: 'You now know the still artwork, invisible mesh, presets, layers, relations, variations, saving, and export. The walkthrough stays one click away.',
+    action: 'Click the highlighted help button whenever you want this guide again.',
   },
 ];
 
@@ -257,7 +258,7 @@ export default function App() {
       <a className="brand" href="./" onClick={e => e.preventDefault()} aria-label="Arithmetic Weave studio"><span className="brand-symbol"><WeaveMark /></span><span>arithmetic<span className="brand-light">weave</span><small>GENERATIVE ART STUDIO</small></span></a>
       <div className="header-note"><span className="little-line" /> An exploration of numbers & form</div>
       <div className="header-actions">
-        <IconButton label="Open guided tutorial" onClick={startTutorial}><CircleHelp size={19} /></IconButton><span className="header-divider" />
+        <IconButton dataTutorialTarget="restart-tutorial" label="Open guided tutorial" onClick={startTutorial}><CircleHelp size={19} /></IconButton><span className="header-divider" />
         <button className="button subtle open-button" aria-label="Open project" onClick={() => input.current?.click()}><FolderOpen size={16} /><span>Open</span></button>
         <button className="button subtle preset-save-button" aria-label="Save preset" onClick={savePreset}><Plus size={16} /><span>Save preset</span></button>
         <button className="button subtle save-button" data-tutorial-target="save-project" aria-label="Save project" onClick={save}><FileJson size={16} /><span>Save project</span></button>

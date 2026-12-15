@@ -8,6 +8,7 @@ export type GuidedTutorialStep = {
   action?: string;
   mobileOnly?: boolean;
   desktopOnly?: boolean;
+  prepareOnSkip?: boolean;
 };
 
 type Rect = { top: number; left: number; width: number; height: number };
@@ -30,10 +31,10 @@ export default function GuidedTutorial({ steps, onFinish }: {
   const [isMobile, setIsMobile] = useState(() => window.matchMedia('(max-width:700px)').matches);
   const headingId = useId();
   const card = useRef<HTMLElement | null>(null);
+  const preparingSkip = useRef(false);
   const visibleSteps = useMemo(() => steps.filter(step =>
     isMobile ? !step.desktopOnly : !step.mobileOnly), [isMobile, steps]);
   const step = visibleSteps[stepIndex];
-  const last = stepIndex >= visibleSteps.length - 1;
 
   const advance = useCallback(() => {
     setStepIndex(index => index + 1 >= visibleSteps.length ? -1 : index + 1);
@@ -101,6 +102,7 @@ export default function GuidedTutorial({ steps, onFinish }: {
       const target = event.target instanceof Element ? event.target : null;
       const element = target?.closest<HTMLElement>('[data-tutorial-target]');
       if (element?.dataset.tutorialTarget === step.target) {
+        if (preparingSkip.current) return;
         // Export would enter the browser top layer and make the final tutorial
         // card unreachable. Introduce the control here; the user opens it after
         // the walkthrough without the overlay competing with the modal.
@@ -123,6 +125,20 @@ export default function GuidedTutorial({ steps, onFinish }: {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [stepIndex]);
+
+  const skipStep = () => {
+    if (step.prepareOnSkip && step.target) {
+      const element = document.querySelector<HTMLElement>(`[data-tutorial-target="${step.target}"]`);
+      if (element) {
+        // Skipping a visibility-gating step must not strand later steps on a
+        // hidden panel. Perform only the UI preparation, then continue.
+        preparingSkip.current = true;
+        element.click();
+        preparingSkip.current = false;
+      }
+    }
+    advance();
+  };
 
   if (stepIndex < 0 || !step) return null;
 
@@ -180,10 +196,10 @@ export default function GuidedTutorial({ steps, onFinish }: {
       {step.action && <p className="guided-tutorial-action"><SkipForward size={14} aria-hidden="true" /> {step.action}</p>}
       <div className="guided-tutorial-actions">
         <button type="button" className="button subtle" onClick={() => setStepIndex(-1)}>Skip tutorial</button>
-        <button type="button" className="button secondary" onClick={advance}>Skip step</button>
-        <button type="button" className="button primary" onClick={last ? () => setStepIndex(-1) : advance}>
-          {last ? 'Finish' : step.target ? 'Next' : 'Finish'}
-        </button>
+        <button type="button" className="button secondary" onClick={skipStep}>Skip step</button>
+        {step.target
+          ? <span className="guided-tutorial-wait" aria-live="polite">Click the highlighted control</span>
+          : <button type="button" className="button primary" onClick={() => setStepIndex(-1)}>Finish</button>}
       </div>
     </section>
   </div>;
