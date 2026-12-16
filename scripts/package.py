@@ -1,8 +1,8 @@
-"""Create reproducible source and submission archives for Arithmetic Weave.
+"""Create the reproducible source-only submission archive for Arithmetic Weave.
 
-The source archive contains everything needed to develop and test the project.
-The submission archive adds the production ``dist`` directory, so a reviewer
-can run the built site without installing Node.js or rebuilding it.
+The archive contains everything needed to inspect, test, build, and run the
+project. It intentionally excludes the generated ``dist`` directory: reviewers
+can build it with the documented npm workflow or run the included Docker setup.
 """
 
 from pathlib import Path
@@ -83,13 +83,10 @@ def main():
     if not built_index.is_file():
         raise SystemExit("Build the studio with `npm run build` before packaging.")
 
-    source_output = RELEASE / "arithmetic-weave-source.zip"
     submission_output = RELEASE / "arithmetic-weave.zip"
 
-    write_archive(source_output, collect_paths(SOURCE_DIRECTORIES))
-    write_archive(submission_output, collect_paths((*SOURCE_DIRECTORIES, "dist")))
+    write_archive(submission_output, collect_paths(SOURCE_DIRECTORIES))
 
-    print(source_output)
     print(submission_output)
 
 

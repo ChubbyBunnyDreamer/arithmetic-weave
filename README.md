@@ -320,7 +320,7 @@ without opening the underlying modal, so the tutorial card remains reachable.
 | Path | Purpose |
 | --- | --- |
 | `scripts/test-production.mjs` | Verifies the built site from the production preview server. |
-| `scripts/package.py` | Creates deterministic release archives. |
+| `scripts/package.py` | Creates the deterministic source-only submission archive. |
 | `scripts/export-examples.mjs` | Regenerates example artwork files. |
 
 ## Further reading
