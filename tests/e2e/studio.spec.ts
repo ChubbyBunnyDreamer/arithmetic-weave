@@ -103,11 +103,11 @@ test('provides a preset gallery and restarts the guided spotlight tutorial', asy
   await expect(page.getByLabel('Project name')).toHaveValue('Tidal memory');
   await page.getByRole('button', { name: 'Tutorial', exact: true }).click();
   const tutorial = page.locator('.guided-tutorial');
-  await expect(tutorial.getByText(`Step 1 of ${isMobile ? 15 : 13}`)).toBeVisible();
+  await expect(tutorial.getByText(`Step 1 of ${isMobile ? 17 : 15}`)).toBeVisible();
   await expect(tutorial.locator('.guided-tutorial-spotlight')).toHaveCount(1);
   await expect(page.getByRole('dialog', { name: 'Studio tutorial' })).toHaveCount(0);
   await tutorial.getByRole('button', { name: 'Skip step', exact: true }).click();
-  await expect(tutorial.getByText(`Step 2 of ${isMobile ? 15 : 13}`)).toBeVisible();
+  await expect(tutorial.getByText(`Step 2 of ${isMobile ? 17 : 15}`)).toBeVisible();
   await tutorial.getByRole('button', { name: 'Skip tutorial', exact: true }).click();
   await expect(tutorial).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
