@@ -84,7 +84,7 @@ def main():
         raise SystemExit("Build the studio with `npm run build` before packaging.")
 
     source_output = RELEASE / "arithmetic-weave-source.zip"
-    submission_output = RELEASE / "arithmetic-weave-submission.zip"
+    submission_output = RELEASE / "arithmetic-weave.zip"
 
     write_archive(source_output, collect_paths(SOURCE_DIRECTORIES))
     write_archive(submission_output, collect_paths((*SOURCE_DIRECTORIES, "dist")))
