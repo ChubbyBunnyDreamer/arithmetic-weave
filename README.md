@@ -292,6 +292,12 @@ No mesh nodes or connecting lines are rendered, and dragging does not rebuild GP
 9. prepares hidden mobile panels when a step is skipped,
 10. remembers that the walkthrough was completed.
 
+The walkthrough explicitly explains that a layer needs at least one enabled
+source relation before it can draw a shape. It highlights **Add relation** for
+creating a new source or transform and **Save preset** for turning the finished
+recipe into a reusable local preset. Those two steps introduce their controls
+without opening the underlying modal, so the tutorial card remains reachable.
+
 ## Testing
 
 | Path | Purpose |

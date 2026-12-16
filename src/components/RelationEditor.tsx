@@ -71,7 +71,7 @@ export default function RelationEditor({ relations, onChange, notices, begin, en
       </div>;
     })}</div>
     {!relations.length && <p className="panel-hint">Your recipe is empty. Add a source to begin.</p>}
-    <button className="button primary full add-relation" onClick={() => setPicker(true)}><Plus size={16} /> Add relation</button>
+    <button className="button primary full add-relation" data-tutorial-target="add-relation" onClick={() => setPicker(true)}><Plus size={16} /> Add relation</button>
     {picker && <Modal title="What comes next?" subtitle="Add a new field or reshape everything before this step." onClose={() => setPicker(false)} wide><h3 className="picker-subtitle">Mathematical sources</h3><div className="relation-picker-grid">{SOURCES.map(s => <button key={s.value} onClick={() => add(createSource(s.value))}><span><Plus size={17} /><strong>{s.label}</strong></span><p>{s.description}</p></button>)}</div><h3 className="picker-subtitle">Transform the result</h3><div className="transform-picker">{TRANSFORMS.map(t => <button className="button secondary" key={t} onClick={() => add(createTransform(t))}><Sparkles size={13} />{title(t)}</button>)}</div></Modal>}
   </div>;
 }

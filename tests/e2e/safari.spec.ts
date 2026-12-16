@@ -91,12 +91,12 @@ test('Safari guided tutorial overlays and skips each highlighted step', async ({
   await page.goto('/');
   await page.locator('.artwork path').first().waitFor();
   const tutorial = page.locator('.guided-tutorial');
-  await expect(tutorial.getByText('Step 1 of 13')).toBeVisible();
+  await expect(tutorial.getByText('Step 1 of 15')).toBeVisible();
   await expect(tutorial.locator('.guided-tutorial-spotlight')).toHaveCount(1);
   await tutorial.getByRole('button', { name: 'Skip step', exact: true }).click();
-  await expect(tutorial.getByText('Step 2 of 13')).toBeVisible();
+  await expect(tutorial.getByText('Step 2 of 15')).toBeVisible();
   await page.locator('[data-tutorial-target="preset"]').click();
-  await expect(tutorial.getByText('Step 3 of 13')).toBeVisible();
+  await expect(tutorial.getByText('Step 3 of 15')).toBeVisible();
   await tutorial.getByRole('button', { name: 'Skip tutorial', exact: true }).click();
   await expect(tutorial).toHaveCount(0);
 });

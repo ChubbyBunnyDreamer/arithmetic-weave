@@ -63,9 +63,14 @@ const guidedTutorialSteps: GuidedTutorialStep[] = [
     action: 'Click the highlighted layer.',
   },
   {
-    target: 'relation', title: 'Explore the recipe',
-    body: 'A relation can create a field, combine it with another field, or transform the running result. Expand one to change its prime and parameters.',
+    target: 'relation', title: 'Explore the shape source',
+    body: 'A layer draws nothing until it has at least one enabled source relation. Expand a relation to change its prime, source, and parameters.',
     action: 'Click the highlighted relation.',
+  },
+  {
+    target: 'add-relation', title: 'Create a new shape', introduceOnly: true,
+    body: 'To make a new shape, add a relation. Start with a source field, then add transforms to reshape it. Without a source relation, the layer remains blank.',
+    action: 'After the walkthrough, click Add relation and choose a mathematical source.',
   },
   {
     target: 'interaction', title: 'Open interaction controls', prepareOnSkip: true,
@@ -98,12 +103,17 @@ const guidedTutorialSteps: GuidedTutorialStep[] = [
     action: 'Tap the highlighted close button.',
   },
   {
+    target: 'save-preset', title: 'Save a new preset', introduceOnly: true,
+    body: 'When your relations make a composition worth reusing, save it as your own preset. It will appear beside the built-ins in the preset library.',
+    action: 'After the walkthrough, click Save preset and give your recipe a name.',
+  },
+  {
     target: 'save-project', title: 'Save your recipe',
     body: 'Your latest project is also kept on this device. Save project downloads a portable .weave.json you can reopen later.',
     action: 'Click the highlighted save button.',
   },
   {
-    target: 'export', title: 'Export your image',
+    target: 'export', title: 'Export your image', introduceOnly: true,
     body: 'Export SVG for editable vector paths, or PNG for a still image up to 4096 pixels. Preview pan and zoom are excluded.',
     action: 'Click the highlighted export button.',
   },
@@ -271,7 +281,7 @@ export default function App() {
       <div className="header-actions">
         <IconButton dataTutorialTarget="restart-tutorial" label="Open guided tutorial" onClick={startTutorial}><CircleHelp size={19} /></IconButton><span className="header-divider" />
         <button className="button subtle open-button" aria-label="Open project" onClick={() => input.current?.click()}><FolderOpen size={16} /><span>Open</span></button>
-        <button className="button subtle preset-save-button" aria-label="Save preset" onClick={savePreset}><Plus size={16} /><span>Save preset</span></button>
+        <button className="button subtle preset-save-button" data-tutorial-target="save-preset" aria-label="Save preset" onClick={savePreset}><Plus size={16} /><span>Save preset</span></button>
         <button className="button subtle save-button" data-tutorial-target="save-project" aria-label="Save project" onClick={save}><FileJson size={16} /><span>Save project</span></button>
         <button className="button primary" data-tutorial-target="export" onClick={() => setModal('export')}><Download size={16} /><span>Export</span><span className="export-extension">SVG</span></button>
       </div>

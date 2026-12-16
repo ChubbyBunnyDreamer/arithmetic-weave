@@ -26,6 +26,12 @@ export type GuidedTutorialStep = {
    * that navigation so later spotlights cannot point into a hidden panel.
    */
   prepareOnSkip?: boolean;
+  /**
+   * Introduces a control that opens a native modal. During the walkthrough the
+   * click is captured and the modal is not opened, because the browser top layer
+   * would cover the tutorial card. The user can use the real control afterward.
+   */
+  introduceOnly?: boolean;
 };
 
 type Rect = { top: number; left: number; width: number; height: number };
@@ -143,10 +149,10 @@ export default function GuidedTutorial({ steps, onFinish }: {
       const element = target?.closest<HTMLElement>('[data-tutorial-target]');
       if (element?.dataset.tutorialTarget === step.target) {
         if (preparingSkip.current) return;
-        // Export would enter the browser top layer and make the final tutorial
-        // card unreachable. Introduce the control here; the user opens it after
-        // the walkthrough without the overlay competing with the modal.
-        if (step.target === 'export') event.stopPropagation();
+        // Modal-opening controls would enter the browser top layer and make the
+        // tutorial card unreachable. Introduce such a control here; the user can
+        // open it after the walkthrough without the overlay competing with it.
+        if (step.introduceOnly) event.stopPropagation();
         advance();
       }
     };
